@@ -128,8 +128,8 @@ Goal updates in real-time based on prompts, tool usage, and failures:
 
 ```
 🟡🟢🟢 ████░░░░░░ 42% │ playground ⎇ main* │ 🚀 │ Opus 4.6 │ $0.87
-🟢🟢🟢 ██░░░░░░░░ 15% │ ×2 voice2sms ⎇ feature/sms │ 🧪 │ Opus 4.6 │ $0.23 +18 -4
-🟡🟢🟢 ████░░░░░░ 44% │ voice2sms ⎇ perf/sms-timing │ ⚡ │ Opus 4.6 │ $1.45
+🟢🟢🟢 ██░░░░░░░░ 15% │ ×2 myapp ⎇ feature/sms │ 🧪 │ Opus 4.6 │ $0.23 +18 -4
+🟡🟢🟢 ████░░░░░░ 44% │ myapp ⎇ perf/sms-timing │ ⚡ │ Opus 4.6 │ $1.45
 🔴🟡🟢 ███████░░░ 68% │ ⏱ 55% ⟳1.8h │ playground ⎇ main* │ 🔍 │ Opus 4.6 │ $2.80 +89 -31
 ```
 
