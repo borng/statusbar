@@ -18,7 +18,7 @@ A custom status line for [Claude Code](https://docs.claude.com/en/docs/claude-co
 | `⎇ main+ +30 -103` | Git branch · `+` untracked · green inserts · red deletes |
 | `Opus 4.7` | Model in use (with `[H]`/`[L]` if effort isn't medium) |
 | `$0.42` | Session cost so far ($dim < $1, $yellow $1-5, $red > $5) |
-| `↓75%` | RTK token-savings (only if [rtk](https://github.com/<TBD>) is installed) |
+| `↓75%` | RTK token-savings (only if [rtk](https://github.com/rtk-ai/rtk) is installed) |
 
 When the session is itself a sub-agent, the layout splits into two rows so the agent name and goal get top billing.
 
@@ -28,10 +28,32 @@ Thresholds are calibrated from a 2,589-session, 22,141-message dataset — see t
 
 - Bash 4+, `jq`, `git`
 - [Claude Code](https://docs.claude.com/en/docs/claude-code) installed and writable `~/.claude/settings.json`
-- Optional: [`claude-pulse`](https://github.com/<TBD>) for real 5h/weekly quota numbers via `lib/pulse-bridge.sh`. Without it the quota segments stay empty and the rest still works.
-- Optional: [`rtk`](https://github.com/<TBD>) for the `↓N%` token-savings indicator.
 
-> The pulse bridge currently hard-codes a path (`/workspaces/playground/tools/claude-pulse/claude_status.py`). Adjust `lib/pulse-bridge.sh` for your environment, or leave it — the script silently no-ops if the path is missing.
+### Optional: claude-pulse (real quota numbers)
+
+Without it, the 5h and weekly segments stay blank and everything else still works. With it, you get real utilization from the Anthropic OAuth API plus velocity/runway projections.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/NoobyGains/claude-pulse/main/install.sh | sh
+```
+
+By default this installs to `~/.claude-pulse/`. After install, point `lib/pulse-bridge.sh` at your `claude_status.py` — edit the `PULSE_SCRIPT` variable at the top of that file:
+
+```bash
+PULSE_SCRIPT="$HOME/.claude-pulse/claude_status.py"
+```
+
+Upstream: <https://github.com/NoobyGains/claude-pulse>
+
+### Optional: rtk (token-savings indicator)
+
+The `↓N%` segment after session cost only appears if [rtk](https://github.com/rtk-ai/rtk) is on `$PATH`:
+
+```bash
+brew install rtk   # macOS / Linuxbrew
+```
+
+Upstream: <https://github.com/rtk-ai/rtk>
 
 ## Install
 
