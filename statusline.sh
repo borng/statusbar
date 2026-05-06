@@ -1,0 +1,377 @@
+#!/bin/bash
+# Claude Code custom status line v6 — real API data via claude-pulse bridge
+# Repo: /workspaces/playground/status bar/
+#
+# Layout (D+B hybrid — traffic light cluster with progressive disclosure):
+#
+#   Single-row (default):
+#     [dots] [bar] [used]% [details...] │ [dir] ⎇ [branch] │ [goal] │ [model] [effort] │ [$cost]
+#
+#   Two-row (when this session IS an agent — .agent present):
+#     Row 1: [agent-name] │ [goal] │ [model] [effort] │ [$cost]
+#     Row 2: [dots] [bar] [used]% [details...] │ [dir] ⎇ [branch]
+#
+#   ANSI colors: green/yellow/red bar, cyan agent badge, dim separators,
+#   colored cost ($dim <$1, $yellow $1-5, $red >$5)
+#
+# The statusLine JSON input provides:
+#   .workspace.current_dir
+#   .model.display_name
+#   .context_window.remaining_percentage
+#
+# Effort level (from ~/.claude/settings.json .effortLevel):
+#   Shown as dimmed [H]igh or [L]ow next to model name.
+#   Hidden when "medium" (default). Not available in statusLine JSON.
+#
+# =======================================================================
+# THRESHOLD CALIBRATION (from 2,589 sessions / 22,141 messages)
+# =======================================================================
+#
+# Context window (4-tier with 🟠 at the cliff):
+#   55.0% of sessions end "partially achieved"
+#   Only 8.9% of sessions "fully achieved"
+#   → 🔵 <25%  🟢 25-39%  🟡 40-54%  🟠 55-64%  🔴 65%+
+#
+# 5-hour window (absolute):
+#   Hard rate limit — hitting it blocks you entirely
+#   User runs 1,581 msgs/day in concentrated bursts
+#   Morning peak (hr 8-9 UTC) = 29% of all daily messages in 2 hours
+#   → 🔵 <25%  🟢 25-44%  🟡 45-59%  🟠 60-69%  🔴 70%+  (shifted up 5% vs context —
+#     you WANT to use quota, just not hit the wall)
+#
+# 5-hour window (run-rate projected):
+#   → Projects <80% at reset = 🟢
+#   → Projects 80-95% = 🟡
+#   → Projects >95% = 🔴  (near-certain to hit hard limit)
+#
+# Weekly quota (absolute):
+#   Longer runway, more forgiving
+#   → 🟢 <50%  🟡 50-74%  🔴 75%+
+#
+# Weekly quota (run-rate projected):
+#   → Projects <80% at reset = 🟢
+#   → Projects 80-95% = 🟡
+#   → Projects >95% = 🔴
+#
+# Error rate:
+#   Avg errors/session = 3.0 (7,767 total / 2,589 sessions)
+#   Bash failure rate = 13.5% (4,468 / 33,076)
+#   Bad sessions (like 6305d1e0) had 6+ friction events
+#   → Show 💥 only at 10+ errors (~3x average = meaningfully bad)
+#
+# Time-of-day usage weights (hourly message data):
+#   Hour 8-9 UTC:  3,245 avg msgs/hr → peak, weight 1.00
+#   Hour 4-5 UTC:  1,584 avg msgs/hr → pre-dawn burst, weight 0.49
+#   Hour 18-19:    1,329 avg msgs/hr → evening prime, weight 0.41
+#   Hour 21-23:    1,480 avg msgs/hr → late evening, weight 0.46
+#   Hour 14-15:       13 avg msgs/hr → afternoon dead zone, weight 0.004
+#
+#   Simplified to 6 time blocks for bash:
+#     Peak morning  (8-9 UTC):   weight 100  (baseline)
+#     Early morning (4-7 UTC):   weight 49
+#     Late morning  (6-7,10-11): weight 18
+#     Afternoon     (12-17 UTC): weight 4
+#     Evening prime (18-19, 21-23 UTC): weight 44
+#     Evening dip   (20 UTC):    weight 6
+#
+#   Collapsed to 4 practical blocks:
+#     Morning  (6-12 UTC):  weight 100  (1,469 msgs/hr avg)
+#     Evening (18-24 UTC):  weight 83   (1,221 msgs/hr avg)
+#     Night    (0-6 UTC):   weight 59   (  863 msgs/hr avg)
+#     Afternoon(12-18 UTC): weight 9    (  137 msgs/hr avg)
+#
+# Parallel sessions:
+#   79 overlap events across 49 sessions (1.9% of all sessions)
+#   Process counting removed — Happy platform keeps processes alive (see BUGS.md)
+# =======================================================================
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+
+# --- ANSI color palette ---
+C_RESET='\033[0m'
+C_DIM='\033[2m'
+C_CYAN='\033[36m'
+C_GREEN='\033[32m'
+C_YELLOW='\033[33m'
+C_RED='\033[31m'
+C_MAGENTA='\033[35m'
+SEP="${C_DIM}│${C_RESET}"  # dim separator used everywhere
+
+input=$(cat)
+cwd=$(echo "$input" | jq -r '.workspace.current_dir')
+model=$(echo "$input" | jq -r '.model.display_name // "?"')
+rem=$(echo "$input" | jq -r '.context_window.remaining_percentage // empty | floor')
+session_id=$(echo "$input" | jq -r '.session_id // empty')
+agent=$(echo "$input" | jq -r 'if .agent then .agent else empty end')
+agent_name=$(echo "$input" | jq -r 'if (.agent | type) == "object" then .agent.name // empty else empty end')
+cost_usd=$(echo "$input" | jq -r '.cost.total_cost_usd // empty')
+
+dir=$(basename "$cwd")
+now_ts=$(date +%s)
+
+# --- Git info (branch is fast; dirty status cached at 5s TTL) ---
+cd "$cwd" 2>/dev/null || cd ~
+if git rev-parse --git-dir >/dev/null 2>&1; then
+  b=$(git -c core.useBuiltinFSMonitor=false symbolic-ref --short HEAD 2>/dev/null \
+    || git rev-parse --short HEAD 2>/dev/null)
+
+  # Cache dirty markers — diff and ls-files are expensive in large repos
+  git_cache="/tmp/statusline-git-dirty-$(echo "$cwd" | md5sum 2>/dev/null | cut -c1-8)"
+  git_cache_ttl=5
+  cache_age=$((now_ts - $(stat -c %Y "$git_cache" 2>/dev/null || echo 0)))
+
+  if [ "$cache_age" -gt "$git_cache_ttl" ] || [ ! -f "$git_cache" ]; then
+    shortstat=$(git -c core.useBuiltinFSMonitor=false diff HEAD --shortstat 2>/dev/null)
+    ins=$(echo "$shortstat" | grep -oE '[0-9]+ insertion' | grep -oE '[0-9]+')
+    dels=$(echo "$shortstat" | grep -oE '[0-9]+ deletion' | grep -oE '[0-9]+')
+    untracked=''
+    [ -n "$(git -c core.useBuiltinFSMonitor=false ls-files --others --exclude-standard 2>/dev/null)" ] && untracked='+'
+    printf '%s\t%s\t%s\n' "${ins:-0}" "${dels:-0}" "$untracked" > "$git_cache"
+  fi
+  IFS=$'\t' read -r ins dels untracked < "$git_cache"
+
+  gp=" ⎇ ${b}${untracked}"
+  [ "${ins:-0}" -gt 0 ] && gp="${gp} ${C_DIM}${C_GREEN}+${ins}${C_RESET}"
+  [ "${dels:-0}" -gt 0 ] && gp="${gp} ${C_DIM}${C_RED}-${dels}${C_RESET}"
+else
+  gp=''
+fi
+
+# --- Pulse bridge: real API usage data from claude-pulse ---
+pulse_json=$("$SCRIPT_DIR/lib/pulse-bridge.sh" 2>/dev/null)
+if [ -n "$pulse_json" ] && [ "$pulse_json" != "{}" ]; then
+  pulse_fh_used=$(echo "$pulse_json" | jq -r '.five_hour.utilization // empty | floor')
+  pulse_fh_reset=$(echo "$pulse_json" | jq -r '.five_hour.reset_in // empty')
+  pulse_wk_used=$(echo "$pulse_json" | jq -r '.seven_day.utilization // empty | floor')
+  pulse_wk_reset=$(echo "$pulse_json" | jq -r '.seven_day.reset_in // empty')
+  pulse_velocity=$(echo "$pulse_json" | jq -r '.velocity // empty')
+  pulse_runway=$(echo "$pulse_json" | jq -r '.runway // empty')
+fi
+
+# --- Context usage ---
+# The JSON gives total remaining, but auto-compact fires at ~16.5% remaining.
+# Scale so 100% = auto-compact point, not absolute zero.
+autocompact_buffer=17  # ~16.5% rounded up
+if [ -n "$rem" ]; then
+  # Scale usage so 100% = auto-compact point, not absolute zero
+  effective_total=$((100 - autocompact_buffer))
+  u=$(( (100 - rem) * 100 / effective_total ))
+  [ "$u" -gt 100 ] && u=100
+  f=$((u / 10))
+  [ "$f" -gt 10 ] && f=10
+  e=$((10 - f))
+
+  bar=''
+  i=0; while [ $i -lt $f ]; do bar="${bar}█"; i=$((i+1)); done
+  i=0; while [ $i -lt $e ]; do bar="${bar}░"; i=$((i+1)); done
+
+  # 5-tier rainbow: 🔵→🟢→🟡→🟠→🔴 (cool-to-hot) + ANSI bar color
+  if [ "$u" -lt 25 ]; then
+    ctx_dot='🔵'; bar_color="$C_GREEN"
+  elif [ "$u" -lt 40 ]; then
+    ctx_dot='🟢'; bar_color="$C_GREEN"
+  elif [ "$u" -lt 55 ]; then
+    ctx_dot='🟡'; bar_color="$C_YELLOW"
+  elif [ "$u" -lt 65 ]; then
+    ctx_dot='🟠'; bar_color="$C_YELLOW"
+  else
+    ctx_dot='🔴'; bar_color="$C_RED"
+  fi
+
+  ctx_bar="${bar_color}${bar}${C_RESET} ${u}%"
+else
+  ctx_dot='⚪'
+  ctx_bar='n/a'
+fi
+
+# =====================================================================
+# 5-hour window usage (from claude-pulse API via pulse-bridge.sh)
+# =====================================================================
+fh_used="$pulse_fh_used"
+
+if [ -n "$fh_used" ]; then
+  # Velocity flag: ↗ when burning > 2%/min
+  rate_flag=""
+  if [ -n "$pulse_velocity" ] && [ "$pulse_velocity" != "null" ]; then
+    vel_high=$(echo "$pulse_velocity > 2.0" | bc -l 2>/dev/null || echo "0")
+    [ "$vel_high" = "1" ] && rate_flag=' ↗'
+  fi
+
+  # 5-tier rainbow: 🔵→🟢→🟡→🟠→🔴 (cool-to-hot)
+  if [ "$fh_used" -lt 25 ]; then
+    fh_dot='🔵'
+  elif [ "$fh_used" -lt 45 ]; then
+    fh_dot='🟢'
+  elif [ "$fh_used" -lt 60 ]; then
+    fh_dot='🟡'
+  elif [ "$fh_used" -lt 70 ]; then
+    fh_dot='🟠'
+  else
+    fh_dot='🔴'
+  fi
+
+  # Runway display when usage is meaningful (≥45%) and runway is available
+  runway_part=""
+  if [ -n "$pulse_runway" ] && [ "$pulse_runway" != "null" ] && [ "$fh_used" -ge 45 ]; then
+    runway_part=" ${pulse_runway}"
+  fi
+
+  # Reset countdown from API
+  reset_in="${pulse_fh_reset:-?}"
+
+  # Always show countdown; add percentage + velocity + runway when yellow+
+  if [ "$fh_dot" != '🟢' ] && [ "$fh_dot" != '🔵' ]; then
+    fh_detail=" ${SEP} ⏱ ${fh_used}%${rate_flag}${runway_part} ⟳${reset_in}"
+  else
+    fh_detail=" ${SEP} ⏱⟳${reset_in}"
+  fi
+else
+  fh_dot='⚪'
+  fh_detail=""
+fi
+
+# =====================================================================
+# Weekly quota usage (from claude-pulse API via pulse-bridge.sh)
+# =====================================================================
+wk_used="$pulse_wk_used"
+
+if [ -n "$wk_used" ]; then
+  # 5-tier rainbow: 🔵→🟢→🟡→🟠→🔴 (absolute thresholds for rolling window)
+  if [ "$wk_used" -lt 25 ]; then
+    wk_dot='🔵'
+  elif [ "$wk_used" -lt 50 ]; then
+    wk_dot='🟢'
+  elif [ "$wk_used" -lt 65 ]; then
+    wk_dot='🟡'
+  elif [ "$wk_used" -lt 75 ]; then
+    wk_dot='🟠'
+  else
+    wk_dot='🔴'
+  fi
+
+  # Reset countdown from API; simplify at scale:
+  #   > 48h: show Xd only    (e.g. "56h 43m" → "2d")
+  #   > 24h: show XdYh        (e.g. "32h 15m" → "1d8h")
+  #   ≤ 24h: show as-is       (e.g. "3h 42m")
+  wk_reset="${pulse_wk_reset:-?}"
+  wk_hours=$(expr "$wk_reset" : '\([0-9]*\)h' || echo "0")
+  wk_hours=${wk_hours:-0}
+  if [ "$wk_hours" -gt 48 ]; then
+    wk_reset="$((wk_hours / 24))d"
+  elif [ "$wk_hours" -gt 24 ]; then
+    wk_reset="$((wk_hours / 24))d $((wk_hours % 24))h"
+  fi
+
+  # Always show countdown; add percentage detail when yellow+
+  if [ "$wk_dot" != '🟢' ] && [ "$wk_dot" != '🔵' ]; then
+    wk_detail=" ${SEP} 📅 ${wk_used}% ⟳${wk_reset}"
+  else
+    wk_detail=" ${SEP} 📅⟳${wk_reset}"
+  fi
+else
+  wk_dot='⚪'
+  wk_detail=""
+fi
+
+# =====================================================================
+# Error rate indicator (from PostToolUseFailure hook → /tmp counter)
+# Only surfaces when meaningfully above normal (~3x session average)
+# =====================================================================
+if [ -n "$session_id" ] && [ -f "/tmp/claude-errors-${session_id}.txt" ]; then
+  err_count=$(cat "/tmp/claude-errors-${session_id}.txt" 2>/dev/null)
+else
+  err_count=""
+fi
+err_threshold=10  # avg 3/session; 10 = ~3x = cascading failure territory
+
+if [ -n "$err_count" ] && [ "$err_count" -gt "$err_threshold" ]; then
+  err_part=" ${SEP} ${C_RED}💥${err_count}${C_RESET}"
+else
+  err_part=""
+fi
+
+# =====================================================================
+# Session goal tracker (dynamic — updated by all hooks)
+# Prompt: 🚀deploy 🧪test 🔍debug 🔬research ⚡perf 🔧refactor 🏗️build
+# Tools:  👀read 📂find 🔎search ✏️edit 🌐web 🔄git 📦deps
+# =====================================================================
+if [ -n "$session_id" ] && [ -f "/tmp/claude-goal-${session_id}.txt" ]; then
+  goal_icon=$(cat "/tmp/claude-goal-${session_id}.txt" 2>/dev/null)
+fi
+
+# --- Subagent indicator (🤖) ---
+# Counts all `claude` processes; shows 🤖 if more than 1 (self).
+# Note: zombie/lingering processes may cause the icon to persist briefly
+# after agents complete. This is acceptable — it's a soft "agents ran" signal.
+# --- Agent mode: .agent field triggers two-row layout ---
+is_agent=""
+if [ -n "$agent" ] && [ "$agent" != "null" ] && [ "$agent" != "false" ]; then
+  is_agent=1
+  if [ -n "$agent_name" ] && [ "$agent_name" != "null" ]; then
+    agent_label="${C_CYAN}${agent_name}${C_RESET}"
+  else
+    agent_label="${C_CYAN}agent${C_RESET}"
+  fi
+fi
+
+# --- Session cost (colored at high spend) ---
+cost_fmt=""
+if [ -n "$cost_usd" ] && [ "$cost_usd" != "0" ]; then
+  cost_raw=$(printf '%.2f' "$cost_usd" 2>/dev/null || echo "0")
+  # Extract integer cents for threshold comparison
+  cost_cents=$(echo "$cost_raw" | tr -d '.' | sed 's/^0*//' )
+  cost_cents=${cost_cents:-0}
+  if [ "$cost_cents" -ge 10000 ]; then
+    cost_fmt="${C_RED}\$${cost_raw}${C_RESET}"
+  elif [ "$cost_cents" -ge 5000 ]; then
+    cost_fmt="${C_YELLOW}\$${cost_raw}${C_RESET}"
+  else
+    cost_fmt="\$${cost_raw}"
+  fi
+fi
+
+# --- Shorten model name + effort level (only if not medium/default) ---
+m=$(echo "$model" | sed 's/Claude //')
+effort=$(jq -r '.effortLevel // empty' ~/.claude/settings.json 2>/dev/null)
+if [ -n "$effort" ] && [ "$effort" != "medium" ]; then
+  effort_short=$(echo "$effort" | cut -c1 | tr '[:lower:]' '[:upper:]')
+  m="${m} ${C_DIM}[${effort_short}]${C_RESET}"
+fi
+if [ -n "$goal_icon" ]; then
+  model_seg="${goal_icon} ${SEP} ${m}"
+else
+  model_seg="$m"
+fi
+
+# --- RTK token savings (cached 60s) ---
+rtk_fmt=""
+if command -v rtk >/dev/null 2>&1; then
+  rtk_cache="/tmp/statusline-rtk-gain-$(echo "$cwd" | md5sum 2>/dev/null | cut -c1-8).json"
+  if [ -f "$rtk_cache" ] && [ $((now_ts - $(stat -c %Y "$rtk_cache"))) -le 60 ]; then
+    rtk_json=$(cat "$rtk_cache")
+  else
+    rtk_json=$(rtk gain --project --format json 2>/dev/null || true)
+    [ -n "$rtk_json" ] && echo "$rtk_json" > "$rtk_cache"
+  fi
+  rtk_pct=$(echo "$rtk_json" | jq -r '.summary.avg_savings_pct // 0 | round | if . > 0 then . else empty end' 2>/dev/null)
+  [ -n "$rtk_pct" ] && rtk_fmt=" ${C_DIM}↓${rtk_pct}%${C_RESET}"
+fi
+
+# --- Cost suffix (appended after model) ---
+cost_seg=""
+[ -n "$cost_fmt" ] && cost_seg=" ${SEP} ${cost_fmt}${rtk_fmt}"
+
+# --- Assemble traffic light cluster ---
+dots="${ctx_dot}${fh_dot}${wk_dot}"
+
+# --- Final output (printf %b for ANSI escape interpretation) ---
+if [ -n "$is_agent" ]; then
+  # Two-row: this session IS an agent
+  # Row 1: agent-name │ goal │ model │ $cost
+  # Row 2: dots bar details │ dir ⎇ branch
+  printf '%b\n' "${agent_label} ${SEP} ${model_seg}${cost_seg}"
+  printf '%b' "${dots} ${ctx_bar}${fh_detail}${wk_detail}${err_part} ${SEP} ${dir}${gp}"
+else
+  # Single-row: normal session
+  printf '%b' "${dots} ${ctx_bar}${fh_detail}${wk_detail}${err_part} ${SEP} ${dir}${gp} ${SEP} ${model_seg}${cost_seg}"
+fi

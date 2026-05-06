@@ -1,0 +1,85 @@
+# statusbar
+
+A custom status line for [Claude Code](https://docs.claude.com/en/docs/claude-code) — a single-row glanceable readout of context window, rate-limit windows, working directory, git status, model, and session cost.
+
+```
+🔵🔵🟡 ██░░░░░░░░ 24% │ ⏱⟳3h 44m │ 📅 58% ⟳3h 44m │ statusbar ⎇ main+ +30 -103 │ Opus 4.7 │ $0.42 ↓75%
+```
+
+## What you get
+
+| Segment | Meaning |
+| --- | --- |
+| `🔵🔵🟡` | Traffic-light cluster: context · 5h quota · weekly quota |
+| `██░░░░░░░░ 24%` | Context window used (auto-compact fires near 80%) |
+| `⏱⟳3h 44m` | Time until 5-hour rate-limit window resets |
+| `📅 58% ⟳3h 44m` | Weekly quota used + reset countdown |
+| `statusbar` | Working directory (basename) |
+| `⎇ main+ +30 -103` | Git branch · `+` untracked · green inserts · red deletes |
+| `Opus 4.7` | Model in use (with `[H]`/`[L]` if effort isn't medium) |
+| `$0.42` | Session cost so far ($dim < $1, $yellow $1-5, $red > $5) |
+| `↓75%` | RTK token-savings (only if [rtk](https://github.com/<TBD>) is installed) |
+
+When the session is itself a sub-agent, the layout splits into two rows so the agent name and goal get top billing.
+
+Thresholds are calibrated from a 2,589-session, 22,141-message dataset — see the comment block at the top of `statusline.sh` for the full rationale (peak hours, projected vs. absolute quota, friction events, etc.).
+
+## Requirements
+
+- Bash 4+, `jq`, `git`
+- [Claude Code](https://docs.claude.com/en/docs/claude-code) installed and writable `~/.claude/settings.json`
+- Optional: [`claude-pulse`](https://github.com/<TBD>) for real 5h/weekly quota numbers via `lib/pulse-bridge.sh`. Without it the quota segments stay empty and the rest still works.
+- Optional: [`rtk`](https://github.com/<TBD>) for the `↓N%` token-savings indicator.
+
+> The pulse bridge currently hard-codes a path (`/workspaces/playground/tools/claude-pulse/claude_status.py`). Adjust `lib/pulse-bridge.sh` for your environment, or leave it — the script silently no-ops if the path is missing.
+
+## Install
+
+```bash
+git clone https://github.com/<your-user>/statusbar.git
+cd statusbar
+./install.sh
+```
+
+`install.sh` is idempotent: it backs up `~/.claude/settings.json` to `settings.json.bak`, validates every JSON write with `jq empty`, and auto-restores on failure. It registers:
+
+- The `statusLine` command pointing at `statusline.sh`
+- `PostToolUse` hook (async) — appends a timestamp to `/tmp/claude-5hr-log.txt` for rate-limit counting
+- `PostToolUseFailure` hook — counts friction events
+- `UserPromptSubmit` hook — captures the per-session goal text shown in the bar
+- `SessionEnd` hook — cleans up temp state
+
+Restart Claude Code for the change to take effect.
+
+## Uninstall
+
+```bash
+./uninstall.sh
+```
+
+Removes the four hooks and the `statusLine` command, restoring `settings.json` from the backup if anything goes wrong.
+
+## Customising
+
+- **Thresholds**: top of `statusline.sh` — every color cutoff is documented inline with the data behind it.
+- **Layout**: search for `printf '%b'` near the bottom of the file. Swap segments around freely.
+- **Colors**: `C_DIM`, `C_GREEN`, `C_YELLOW`, `C_RED`, etc. defined near the top.
+- **Cache TTLs**: git dirty status (5s), pulse bridge (60s), RTK (60s) — tune in their respective sections.
+
+## Development
+
+```bash
+# Render once with synthetic input
+echo '{"workspace":{"current_dir":"'$PWD'"},"model":{"display_name":"Opus 4.7"},"context_window":{"remaining_percentage":80},"session_id":"test","cost":{"total_cost_usd":0.42}}' \
+  | bash statusline.sh; echo
+
+# Tail the 5h rate-limit log
+tail -f /tmp/claude-5hr-log.txt
+
+# Dump the pulse bridge cache
+cat /tmp/claude-pulse-bridge.json | jq
+```
+
+## License
+
+MIT — do whatever, no warranty.

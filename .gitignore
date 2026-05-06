@@ -1,0 +1,16 @@
+# Personal session data — contains real Claude Code session history
+.claude/
+usage-data/
+usage-data-latest/
+
+# Local backups created during history rewrite
+.git.old.bak/
+
+# Editor / OS noise
+.DS_Store
+*.swp
+*.swo
+*~
+
+# Bash dump files
+/tmp/
