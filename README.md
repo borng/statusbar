@@ -102,6 +102,14 @@ tail -f /tmp/claude-5hr-log.txt
 cat /tmp/claude-pulse-bridge.json | jq
 ```
 
+## Usage governor (long multi-agent runs)
+
+`statusline-governor.sh` wraps `statusline.sh` to tee the live `rate_limits` JSON
+to `/tmp/claude-rate-limits.txt`, so a long Workflow / `/loop` / Agent-batch run
+can **pause before the 5-hour cap and auto-resume after reset** instead of dying
+mid-flight. Point `statusLine` at the wrapper (it still renders this bar). Full
+mechanism + the repo-agnostic resume strategy: **[`USAGE_GOVERNOR.md`](USAGE_GOVERNOR.md)**.
+
 ## License
 
 MIT — do whatever, no warranty.
