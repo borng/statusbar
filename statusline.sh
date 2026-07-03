@@ -130,7 +130,15 @@ if git rev-parse --git-dir >/dev/null 2>&1; then
   fi
   IFS=$'\t' read -r ins dels untracked < "$git_cache"
 
-  gp=" ⎇ ${b}${untracked}"
+  # Linked worktree? git-dir differs from the shared common-dir. Show 🌲 + name,
+  # but only when the worktree name differs from the dir already shown ("$dir").
+  wt=''
+  if [ "$(git rev-parse --git-common-dir 2>/dev/null)" != "$(git rev-parse --git-dir 2>/dev/null)" ]; then
+    wt_name=$(basename "$(git rev-parse --show-toplevel 2>/dev/null)")
+    [ -n "$wt_name" ] && [ "$wt_name" != "$dir" ] && wt=" ${C_YELLOW}🌲 ${wt_name}${C_RESET}"
+  fi
+
+  gp="${wt} ⎇ ${b}${untracked}"
   [ "${ins:-0}" -gt 0 ] && gp="${gp} ${C_DIM}${C_GREEN}+${ins}${C_RESET}"
   [ "${dels:-0}" -gt 0 ] && gp="${gp} ${C_DIM}${C_RED}-${dels}${C_RESET}"
 else

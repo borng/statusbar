@@ -32,6 +32,7 @@ Dot order: `[context][5-hour][weekly]`
 | Error count     | `/tmp/claude-errors-<session>.txt` | PostToolUseFailure hook (async) |
 | Session goal    | `/tmp/claude-goal-<session>.txt` | All hooks (dynamic — reflects current activity) |
 | Git branch      | `git symbolic-ref` (fast file read) | Every refresh |
+| Git worktree    | `git rev-parse --git-common-dir` vs `--git-dir` → 🌲 + name | Every refresh |
 | Git dirty status | `git diff-index` + `ls-files` → `/tmp/statusline-git-dirty-*` | Cached 5s TTL |
 | Session cost    | statusLine JSON `.cost.total_cost_usd` | Every refresh (built-in) |
 | Lines changed   | statusLine JSON `.cost.total_lines_added/removed` | Every refresh (built-in) |

@@ -36,6 +36,7 @@ rm -f /tmp/statusline-git-dirty-* /tmp/claude-pulse-bridge.json
 - **Hard-coded path** in `lib/pulse-bridge.sh` (`/workspaces/playground/tools/claude-pulse/...`) — script silently no-ops if missing, but adjust for new environments.
 - **`printf '%b'` does not re-escape `%`** — use `%` (not `%%`) inside variables that get substituted into a `%b` format. The `%%` escape only applies when the string IS the format string.
 - **Git dirty-status cache** lives at `/tmp/statusline-git-dirty-<md5>` with a 5s TTL. If your statusbar feels stale, that's the file.
+- **Worktree indicator** (`🌲 <name>`) shows in the git segment only when in a *linked* worktree (git-dir ≠ common-dir) **and** the worktree's top-level dir name differs from the dir already shown (`$dir`). Identical names are suppressed to avoid displaying the name twice.
 - **Threshold calibration** at the top of `statusline.sh` was derived from a 2,589-session / 22,141-message dataset. Don't casually tweak the cutoffs — they encode real distribution data.
 
 ## Privacy / what NOT to commit
