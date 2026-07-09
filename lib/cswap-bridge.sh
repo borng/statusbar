@@ -3,7 +3,11 @@
 # the *other* (non-active) account's name for the status line.
 #
 # Output (compact JSON, or {} when unavailable):
-#   {"credMtime":N,"activeEmail":"..","otherName":"..","fablePct":N,"fableCountdown":".."}
+#   {"credMtime":N,"activeEmail":"..","fablePct":N,"fableCountdown":"..",
+#    "otherName":"..","otherFhPct":N,"otherWkPct":N,"otherFablePct":N}
+# fablePct/fableCountdown are the ACTIVE account's Fable cap (current session's
+# 4th circle). The other* fields are the non-active account's own 5h / weekly /
+# Fable numbers, for its separate circle cluster on the right.
 #
 # Caching contract (per the goal): the cswap call is expensive-ish (~90ms + a
 # possible network round-trip), so the derived values are cached and only
@@ -47,14 +51,19 @@ fi
 derived=$(printf '%s' "$raw" | jq -c --argjson cm "$cred_mtime" '
   (.accounts // []) as $a
   | ($a | map(select(.active == true)) | .[0]) as $act
-  | ($a | map(select(.active != true))) as $others
-  | ($act.usage.scoped // [] | map(select(.name == "Fable")) | .[0]) as $fab
-  | {
+  | ($a | map(select(.active != true)) | .[0]) as $oth
+  | ($act.usage.scoped // [] | map(select(.name == "Fable")) | .[0]) as $afab
+  | ($oth.usage.scoped // [] | map(select(.name == "Fable")) | .[0]) as $ofab
+  | def pct(v): (v // null) | if . then floor else null end;
+    {
       credMtime: $cm,
       activeEmail: ($act.email // null),
-      otherName: ( ($others[0].email // null) | if . then split("@")[0] else null end ),
-      fablePct: ( ($fab.pct // null) | if . then floor else null end ),
-      fableCountdown: ($fab.countdown // null)
+      fablePct: pct($afab.pct),
+      fableCountdown: ($afab.countdown // null),
+      otherName: ( ($oth.email // null) | if . then split("@")[0] else null end ),
+      otherFhPct: pct($oth.usage.fiveHour.pct),
+      otherWkPct: pct($oth.usage.sevenDay.pct),
+      otherFablePct: pct($ofab.pct)
     }
 ' 2>/dev/null)
 

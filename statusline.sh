@@ -125,6 +125,11 @@ vwidth() {  # $1 = string that may contain \033 escape sequences
   printf '%b' "$1" | sed $'s/\x1b\\[[0-9;]*m//g' | LC_ALL=C.UTF-8 wc -L
 }
 
+# --- Dot color by percentage (shared so the current-session and other-account
+# clusters use the exact same calibrated thresholds). Empty pct → ⚪. ---
+dot_5h()   { case "${1:-}" in ''|null) echo '⚪';; *) [ "$1" -lt 25 ] && echo '🔵' || { [ "$1" -lt 45 ] && echo '🟢' || { [ "$1" -lt 60 ] && echo '🟡' || { [ "$1" -lt 70 ] && echo '🟠' || echo '🔴'; }; }; };; esac; }
+dot_week() { case "${1:-}" in ''|null) echo '⚪';; *) [ "$1" -lt 25 ] && echo '🔵' || { [ "$1" -lt 50 ] && echo '🟢' || { [ "$1" -lt 65 ] && echo '🟡' || { [ "$1" -lt 75 ] && echo '🟠' || echo '🔴'; }; }; };; esac; }
+
 input=$(cat)
 cwd=$(echo "$input" | jq -r '.workspace.current_dir')
 model=$(echo "$input" | jq -r '.model.display_name // "?"')
@@ -194,11 +199,16 @@ if [ -z "$rl_fh_pct" ] && [ -z "$rl_wk_pct" ]; then
 fi
 
 # --- Fable + other-account data from cswap (cached; refreshes on swap / 10min) ---
+# fable_* = the current session's (active account) Fable cap.
+# other_* = the non-active account's own 5h / weekly / Fable numbers + name.
 cswap_json=$("$SCRIPT_DIR/lib/cswap-bridge.sh" 2>/dev/null)
 if [ -n "$cswap_json" ] && [ "$cswap_json" != "{}" ]; then
   fable_pct=$(echo "$cswap_json" | jq -r '.fablePct // empty')
   fable_cd=$(echo "$cswap_json" | jq -r '.fableCountdown // empty')
   other_name=$(echo "$cswap_json" | jq -r '.otherName // empty')
+  other_fh_pct=$(echo "$cswap_json" | jq -r '.otherFhPct // empty')
+  other_wk_pct=$(echo "$cswap_json" | jq -r '.otherWkPct // empty')
+  other_fable_pct=$(echo "$cswap_json" | jq -r '.otherFablePct // empty')
 fi
 
 # --- Context usage ---
@@ -257,17 +267,7 @@ if [ -n "$fh_used" ]; then
   fi
 
   # 5-tier rainbow: 🔵→🟢→🟡→🟠→🔴 (cool-to-hot)
-  if [ "$fh_used" -lt 25 ]; then
-    fh_dot='🔵'
-  elif [ "$fh_used" -lt 45 ]; then
-    fh_dot='🟢'
-  elif [ "$fh_used" -lt 60 ]; then
-    fh_dot='🟡'
-  elif [ "$fh_used" -lt 70 ]; then
-    fh_dot='🟠'
-  else
-    fh_dot='🔴'
-  fi
+  fh_dot=$(dot_5h "$fh_used")
 
   # Runway display when usage is meaningful (≥45%) and runway is available
   runway_part=""
@@ -304,17 +304,7 @@ fi
 
 if [ -n "$wk_used" ]; then
   # 5-tier rainbow: 🔵→🟢→🟡→🟠→🔴 (absolute thresholds for rolling window)
-  if [ "$wk_used" -lt 25 ]; then
-    wk_dot='🔵'
-  elif [ "$wk_used" -lt 50 ]; then
-    wk_dot='🟢'
-  elif [ "$wk_used" -lt 65 ]; then
-    wk_dot='🟡'
-  elif [ "$wk_used" -lt 75 ]; then
-    wk_dot='🟠'
-  else
-    wk_dot='🔴'
-  fi
+  wk_dot=$(dot_week "$wk_used")
 
   # Reset countdown from API; simplify at scale:
   #   > 48h: show Xd only    (e.g. "56h 43m" → "2d")
@@ -352,17 +342,7 @@ fable_dot=''
 fable_detail=''
 if [ -n "$fable_pct" ]; then
   # Weekly-style thresholds (Fable cap is a weekly-scoped window)
-  if [ "$fable_pct" -lt 25 ]; then
-    fable_dot='🔵'
-  elif [ "$fable_pct" -lt 50 ]; then
-    fable_dot='🟢'
-  elif [ "$fable_pct" -lt 65 ]; then
-    fable_dot='🟡'
-  elif [ "$fable_pct" -lt 75 ]; then
-    fable_dot='🟠'
-  else
-    fable_dot='🔴'
-  fi
+  fable_dot=$(dot_week "$fable_pct")
   # Detail (📖 = Fable) only when elevated, matching the weekly segment
   if [ "$fable_dot" != '🟢' ] && [ "$fable_dot" != '🔵' ]; then
     fable_detail=" ${SEP} 📖 ${fable_pct}% ⟳${fable_cd:-?}"
@@ -457,21 +437,32 @@ fi
 cost_seg=""
 [ -n "$cost_fmt" ] && cost_seg=" ${SEP} ${cost_fmt}${rtk_fmt}"
 
-# --- Traffic-light cluster (4 dots: ctx / 5h / weekly / Fable) ---
+# --- Current session cluster (LEFT): ctx / 5h / weekly / Fable ---
 # Empty dots stay as same-size ⚪; the Fable dot is appended only when returned.
 dots="${ctx_dot}${fh_dot}${wk_dot}${fable_dot}"
 
-# --- Far-right cluster: "○ <other account>  <status circles>" ---
-# Per the requested layout the dots live at the right, just after the inactive
-# account's name (○ marks it). The circles must always show; the name is
-# secondary and is the first thing dropped when the row runs out of room.
+# --- Other (non-active) account cluster (RIGHT): its OWN 5h / weekly / Fable ---
+# Context is per-session, so the other account has none → a same-size ⚪ leads
+# its set of four (⚪ = "not tracked"). The rest come from cswap's numbers for
+# that account; a missing metric is also ⚪.
+other_cluster=""
+if [ -n "$other_name" ]; then
+  other_cluster="⚪$(dot_5h "${other_fh_pct:-}")$(dot_week "${other_wk_pct:-}")$(dot_week "${other_fable_pct:-}")"
+fi
+
+# --- Far-right block: "○ <other account>  <its four circles>" ---
+# The name is secondary (dropped first when tight); the other account's whole
+# cluster is bonus info and is dropped entirely if it still won't fit — the
+# current session's own circles always remain on the left.
 name_part=""
 [ -n "$other_name" ] && name_part="${C_DIM}○ ${other_name}${C_RESET}  "
 
-emit() {  # $1 = left line, $2 = droppable name prefix, $3 = must-show dots
+emit() {  # $1 = left line, $2 = droppable name prefix, $3 = other-account circles
   local left="$1" name="$2" circles="$3" lw wfull wmin avail pad
   local rfull="${name}${circles}"
-  if [[ "${COLUMNS:-}" =~ ^[0-9]+$ ]] && [ "$COLUMNS" -gt 0 ]; then
+  if [ -z "$circles" ]; then
+    printf '%b' "$left"
+  elif [[ "${COLUMNS:-}" =~ ^[0-9]+$ ]] && [ "$COLUMNS" -gt 0 ]; then
     lw=$(vwidth "$left"); wfull=$(vwidth "$rfull"); wmin=$(vwidth "$circles")
     # Reserve a right-edge margin: wc -L (wcwidth) undercounts emoji-presentation
     # glyphs (⏱ ⟳ render as 2 cells, counted as 1) and the display area may be
@@ -481,9 +472,9 @@ emit() {  # $1 = left line, $2 = droppable name prefix, $3 = must-show dots
     if [ $(( avail - lw - wfull )) -ge 1 ]; then
       pad=$(( avail - lw - wfull ));  printf '%b%*s%b' "$left" "$pad" '' "$rfull"
     elif [ $(( avail - lw - wmin )) -ge 1 ]; then
-      pad=$(( avail - lw - wmin ));   printf '%b%*s%b' "$left" "$pad" '' "$circles"   # drop name, keep circles
+      pad=$(( avail - lw - wmin ));   printf '%b%*s%b' "$left" "$pad" '' "$circles"   # drop name, keep its circles
     else
-      printf '%b %b' "$left" "$circles"                                              # too tight: circles inline
+      printf '%b' "$left"                                                             # too tight: drop the whole block
     fi
   else
     printf '%b %b' "$left" "$rfull"
@@ -494,10 +485,10 @@ emit() {  # $1 = left line, $2 = droppable name prefix, $3 = must-show dots
 if [ -n "$is_agent" ]; then
   # Two-row: this session IS an agent
   # Row 1: agent-name │ goal │ model │ $cost
-  # Row 2: bar details │ dir ⎇ branch  ...  ○ other-account  ⚪⚪⚪🔵
+  # Row 2: [current cluster] bar details │ dir ⎇ branch ... ○ other-account ⚪○○○
   printf '%b\n' "${agent_label} ${SEP} ${model_seg}${cost_seg}"
-  emit "${ctx_bar}${fh_detail}${wk_detail}${fable_detail}${err_part} ${SEP} ${dir}${gp}" "$name_part" "$dots"
+  emit "${dots} ${ctx_bar}${fh_detail}${wk_detail}${fable_detail}${err_part} ${SEP} ${dir}${gp}" "$name_part" "$other_cluster"
 else
   # Single-row: normal session
-  emit "${ctx_bar}${fh_detail}${wk_detail}${fable_detail}${err_part} ${SEP} ${dir}${gp} ${SEP} ${model_seg}${cost_seg}" "$name_part" "$dots"
+  emit "${dots} ${ctx_bar}${fh_detail}${wk_detail}${fable_detail}${err_part} ${SEP} ${dir}${gp} ${SEP} ${model_seg}${cost_seg}" "$name_part" "$other_cluster"
 fi
