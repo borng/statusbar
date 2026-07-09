@@ -102,6 +102,20 @@ SEP="${C_DIM}│${C_RESET}"  # dim separator used everywhere
 # reaches $COLUMNS and wraps. Bump this if the far-right name ever wraps.
 RJUST_MARGIN=5
 
+# Extra columns to keep clear at the far right for Claude Code's remote-control
+# footer pill (the "/rc active" indicator, right-aligned on this row). Without
+# this the right cluster lands in the pill's spot and CC bumps /rc to its own
+# row. Only reserved when the session is bridged to claude.ai — detected via
+# CLAUDE_CODE_BRIDGE_SESSION_ID (undocumented but present in the render env when
+# /rc is available). Override: STATUSBAR_RC_RESERVE=N columns (0 disables).
+if [ -n "${STATUSBAR_RC_RESERVE:-}" ]; then
+  rc_reserve="$STATUSBAR_RC_RESERVE"
+elif [ -n "${CLAUDE_CODE_BRIDGE_SESSION_ID:-}" ]; then
+  rc_reserve=5
+else
+  rc_reserve=0
+fi
+
 # --- Countdown formatter: unix reset timestamp → "Xm" / "Xh Ym" / "1d Yh" / "Xd" ---
 fmt_countdown() {  # $1 = resets_at (unix seconds), $2 = now (unix seconds)
   local diff=$(( ${1:-0} - ${2:-0} ))
@@ -456,7 +470,8 @@ emit() {  # $1 = left line, $2 = droppable name prefix, $3 = other-account circl
     # glyphs (⏱ ⟳ render as 2 cells, counted as 1) and the display area may be
     # slightly inset, so a line reaching column $COLUMNS wraps — and the one-row
     # statusline then shows only the wrapped tail. Staying margin-clear avoids it.
-    avail=$(( COLUMNS - RJUST_MARGIN ))
+    # rc_reserve additionally keeps clear of the /rc remote-control footer pill.
+    avail=$(( COLUMNS - RJUST_MARGIN - rc_reserve ))
     if [ $(( avail - lw - wfull )) -ge 1 ]; then
       pad=$(( avail - lw - wfull ));  printf '%b%*s%b' "$left" "$pad" '' "$rfull"
     elif [ $(( avail - lw - wmin )) -ge 1 ]; then
