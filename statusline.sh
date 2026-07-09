@@ -457,40 +457,36 @@ fi
 cost_seg=""
 [ -n "$cost_fmt" ] && cost_seg=" ${SEP} ${cost_fmt}${rtk_fmt}"
 
-# --- Assemble traffic light cluster (4 dots: ctx / 5h / weekly / Fable) ---
+# --- Traffic-light cluster (4 dots: ctx / 5h / weekly / Fable) ---
 # Empty dots stay as same-size ⚪; the Fable dot is appended only when returned.
 dots="${ctx_dot}${fh_dot}${wk_dot}${fable_dot}"
 
-# --- Far-right segment: the *other* (non-active) cswap account ---
-# ○ marks the inactive account; the name is its email prefix. Right-justified to
-# $COLUMNS (exported by Claude Code v2.1.153+); plain suffix if width is unknown.
-right_seg=""
-[ -n "$other_name" ] && right_seg="${C_DIM}○ ${other_name}${C_RESET}"
+# --- Far-right cluster: "○ <other account>  <status circles>" ---
+# Per the requested layout the dots live at the right, just after the inactive
+# account's name (○ marks it). The circles must always show; the name is
+# secondary and is the first thing dropped when the row runs out of room.
+name_part=""
+[ -n "$other_name" ] && name_part="${C_DIM}○ ${other_name}${C_RESET}  "
 
-emit() {  # $1 = assembled left line (with \033 escapes); appends right_seg
-  local left="$1" lw rw avail pad
-  if [ -z "$right_seg" ]; then
-    printf '%b' "$left"
-  elif [[ "${COLUMNS:-}" =~ ^[0-9]+$ ]] && [ "$COLUMNS" -gt 0 ]; then
-    lw=$(vwidth "$left")
-    rw=$(vwidth "$right_seg")
-    # Reserve a right-edge margin. wc -L (wcwidth) undercounts emoji-presentation
-    # glyphs — ⏱ ⟳ etc. render as 2 cells but count as 1 — and the display area
-    # may be slightly inset. A line that reaches column $COLUMNS wraps, and since
-    # the statusline shows only one row, the wrapped tail (the name) is all that's
-    # left visible while the whole dot cluster disappears. Targeting COLUMNS-margin
-    # keeps us clear of that cliff.
+emit() {  # $1 = left line, $2 = droppable name prefix, $3 = must-show dots
+  local left="$1" name="$2" circles="$3" lw wfull wmin avail pad
+  local rfull="${name}${circles}"
+  if [[ "${COLUMNS:-}" =~ ^[0-9]+$ ]] && [ "$COLUMNS" -gt 0 ]; then
+    lw=$(vwidth "$left"); wfull=$(vwidth "$rfull"); wmin=$(vwidth "$circles")
+    # Reserve a right-edge margin: wc -L (wcwidth) undercounts emoji-presentation
+    # glyphs (⏱ ⟳ render as 2 cells, counted as 1) and the display area may be
+    # slightly inset, so a line reaching column $COLUMNS wraps — and the one-row
+    # statusline then shows only the wrapped tail. Staying margin-clear avoids it.
     avail=$(( COLUMNS - RJUST_MARGIN ))
-    pad=$(( avail - lw - rw ))
-    if [ "$pad" -ge 1 ]; then
-      printf '%b%*s%b' "$left" "$pad" '' "$right_seg"
+    if [ $(( avail - lw - wfull )) -ge 1 ]; then
+      pad=$(( avail - lw - wfull ));  printf '%b%*s%b' "$left" "$pad" '' "$rfull"
+    elif [ $(( avail - lw - wmin )) -ge 1 ]; then
+      pad=$(( avail - lw - wmin ));   printf '%b%*s%b' "$left" "$pad" '' "$circles"   # drop name, keep circles
     else
-      # Not enough room to place the name without risking a wrap → keep the
-      # informative dot cluster on one row and drop the (secondary) name.
-      printf '%b' "$left"
+      printf '%b %b' "$left" "$circles"                                              # too tight: circles inline
     fi
   else
-    printf '%b' "${left} ${SEP} ${right_seg}"
+    printf '%b %b' "$left" "$rfull"
   fi
 }
 
@@ -498,10 +494,10 @@ emit() {  # $1 = assembled left line (with \033 escapes); appends right_seg
 if [ -n "$is_agent" ]; then
   # Two-row: this session IS an agent
   # Row 1: agent-name │ goal │ model │ $cost
-  # Row 2: dots bar details │ dir ⎇ branch  ...  ○ other-account
+  # Row 2: bar details │ dir ⎇ branch  ...  ○ other-account  ⚪⚪⚪🔵
   printf '%b\n' "${agent_label} ${SEP} ${model_seg}${cost_seg}"
-  emit "${dots} ${ctx_bar}${fh_detail}${wk_detail}${fable_detail}${err_part} ${SEP} ${dir}${gp}"
+  emit "${ctx_bar}${fh_detail}${wk_detail}${fable_detail}${err_part} ${SEP} ${dir}${gp}" "$name_part" "$dots"
 else
   # Single-row: normal session
-  emit "${dots} ${ctx_bar}${fh_detail}${wk_detail}${fable_detail}${err_part} ${SEP} ${dir}${gp} ${SEP} ${model_seg}${cost_seg}"
+  emit "${ctx_bar}${fh_detail}${wk_detail}${fable_detail}${err_part} ${SEP} ${dir}${gp} ${SEP} ${model_seg}${cost_seg}" "$name_part" "$dots"
 fi
