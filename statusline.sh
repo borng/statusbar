@@ -126,9 +126,11 @@ vwidth() {  # $1 = string that may contain \033 escape sequences
 }
 
 # --- Dot color by percentage (shared so the current-session and other-account
-# clusters use the exact same calibrated thresholds). Empty pct → ⚪. ---
-dot_5h()   { case "${1:-}" in ''|null) echo '⚪';; *) [ "$1" -lt 25 ] && echo '🔵' || { [ "$1" -lt 45 ] && echo '🟢' || { [ "$1" -lt 60 ] && echo '🟡' || { [ "$1" -lt 70 ] && echo '🟠' || echo '🔴'; }; }; };; esac; }
-dot_week() { case "${1:-}" in ''|null) echo '⚪';; *) [ "$1" -lt 25 ] && echo '🔵' || { [ "$1" -lt 50 ] && echo '🟢' || { [ "$1" -lt 65 ] && echo '🟡' || { [ "$1" -lt 75 ] && echo '🟠' || echo '🔴'; }; }; };; esac; }
+# clusters use the exact same calibrated thresholds). Empty pct → ⚪.
+# dot <pct> <t_blue> <t_green> <t_yellow> <t_orange>; the ramp lives in one place. ---
+dot()      { case "${1:-}" in ''|null) echo '⚪';; *) [ "$1" -lt "$2" ] && echo '🔵' || { [ "$1" -lt "$3" ] && echo '🟢' || { [ "$1" -lt "$4" ] && echo '🟡' || { [ "$1" -lt "$5" ] && echo '🟠' || echo '🔴'; }; }; };; esac; }
+dot_5h()   { dot "${1:-}" 25 45 60 70; }
+dot_week() { dot "${1:-}" 25 50 65 75; }
 
 input=$(cat)
 cwd=$(echo "$input" | jq -r '.workspace.current_dir')
@@ -180,10 +182,11 @@ fi
 
 # --- Usage source #1: rate_limits piped in via statusLine stdin (CC v2.1.80+) ---
 # Real 5h/weekly utilization straight from Claude Code — no subprocess, no network.
-rl_fh_pct=$(echo "$input" | jq -r '.rate_limits.five_hour.used_percentage // empty | floor')
-rl_fh_reset=$(echo "$input" | jq -r '.rate_limits.five_hour.resets_at // empty')
-rl_wk_pct=$(echo "$input" | jq -r '.rate_limits.seven_day.used_percentage // empty | floor')
-rl_wk_reset=$(echo "$input" | jq -r '.rate_limits.seven_day.resets_at // empty')
+# One jq → TSV (positional, so "" keeps a field's slot when a window is absent).
+IFS=$'\t' read -r rl_fh_pct rl_fh_reset rl_wk_pct rl_wk_reset < <(echo "$input" | jq -r '
+  def p(x): x // "" | if type=="number" then floor else "" end;
+  [ p(.rate_limits.five_hour.used_percentage), (.rate_limits.five_hour.resets_at // ""),
+    p(.rate_limits.seven_day.used_percentage), (.rate_limits.seven_day.resets_at // "") ] | @tsv')
 
 # --- Usage source #2 (fallback): claude-pulse bridge, if stdin carries no rate_limits ---
 if [ -z "$rl_fh_pct" ] && [ -z "$rl_wk_pct" ]; then
@@ -203,12 +206,8 @@ fi
 # other_* = the non-active account's own 5h / weekly / Fable numbers + name.
 cswap_json=$("$SCRIPT_DIR/lib/cswap-bridge.sh" 2>/dev/null)
 if [ -n "$cswap_json" ] && [ "$cswap_json" != "{}" ]; then
-  fable_pct=$(echo "$cswap_json" | jq -r '.fablePct // empty')
-  fable_cd=$(echo "$cswap_json" | jq -r '.fableCountdown // empty')
-  other_name=$(echo "$cswap_json" | jq -r '.otherName // empty')
-  other_fh_pct=$(echo "$cswap_json" | jq -r '.otherFhPct // empty')
-  other_wk_pct=$(echo "$cswap_json" | jq -r '.otherWkPct // empty')
-  other_fable_pct=$(echo "$cswap_json" | jq -r '.otherFablePct // empty')
+  IFS=$'\t' read -r fable_pct fable_cd other_name other_fh_pct other_wk_pct other_fable_pct < <(
+    echo "$cswap_json" | jq -r '[.fablePct,.fableCountdown,.otherName,.otherFhPct,.otherWkPct,.otherFablePct] | map(. // "") | @tsv')
 fi
 
 # --- Context usage ---
@@ -275,14 +274,11 @@ if [ -n "$fh_used" ]; then
     runway_part=" ${pulse_runway}"
   fi
 
-  # Reset countdown (already computed above from the active source)
-  reset_in="${fh_reset:-?}"
-
   # Always show countdown; add percentage + velocity + runway when yellow+
   if [ "$fh_dot" != '🟢' ] && [ "$fh_dot" != '🔵' ]; then
-    fh_detail=" ${SEP} ⏱ ${fh_used}%${rate_flag}${runway_part} ⟳${reset_in}"
+    fh_detail=" ${SEP} ⏱ ${fh_used}%${rate_flag}${runway_part} ⟳${fh_reset}"
   else
-    fh_detail=" ${SEP} ⏱⟳${reset_in}"
+    fh_detail=" ${SEP} ⏱⟳${fh_reset}"
   fi
 else
   fh_dot='⚪'
@@ -292,35 +288,27 @@ fi
 # =====================================================================
 # Weekly quota usage (stdin rate_limits, else claude-pulse bridge)
 # =====================================================================
+# Normalize the reset to a final display string here, at the source seam, so the
+# render block below never needs to know which source it came from.
 if [ -n "$rl_wk_pct" ]; then
   wk_used="$rl_wk_pct"
-  wk_reset=$(fmt_countdown "$rl_wk_reset" "$now_ts")  # already simplified
-  wk_from_stdin=1
+  wk_reset=$(fmt_countdown "$rl_wk_reset" "$now_ts")
 else
   wk_used="$pulse_wk_used"
+  # Legacy pulse hands back a pre-formatted "56h 43m" string; simplify at scale
+  # (> 48h → "2d", > 24h → "1d8h", else as-is). fmt_countdown output already is.
   wk_reset="${pulse_wk_reset:-?}"
-  wk_from_stdin=""
+  wk_hours=$(expr "$wk_reset" : '\([0-9]*\)h' || echo "0"); wk_hours=${wk_hours:-0}
+  if [ "$wk_hours" -gt 48 ]; then
+    wk_reset="$((wk_hours / 24))d"
+  elif [ "$wk_hours" -gt 24 ]; then
+    wk_reset="$((wk_hours / 24))d $((wk_hours % 24))h"
+  fi
 fi
 
 if [ -n "$wk_used" ]; then
   # 5-tier rainbow: 🔵→🟢→🟡→🟠→🔴 (absolute thresholds for rolling window)
   wk_dot=$(dot_week "$wk_used")
-
-  # Reset countdown from API; simplify at scale:
-  #   > 48h: show Xd only    (e.g. "56h 43m" → "2d")
-  #   > 24h: show XdYh        (e.g. "32h 15m" → "1d8h")
-  #   ≤ 24h: show as-is       (e.g. "3h 42m")
-  # Only the legacy pulse strings need this; fmt_countdown output is pre-simplified.
-  if [ -z "$wk_from_stdin" ]; then
-    wk_reset="${wk_reset:-?}"
-    wk_hours=$(expr "$wk_reset" : '\([0-9]*\)h' || echo "0")
-    wk_hours=${wk_hours:-0}
-    if [ "$wk_hours" -gt 48 ]; then
-      wk_reset="$((wk_hours / 24))d"
-    elif [ "$wk_hours" -gt 24 ]; then
-      wk_reset="$((wk_hours / 24))d $((wk_hours % 24))h"
-    fi
-  fi
 
   # Always show countdown; add percentage detail when yellow+
   if [ "$wk_dot" != '🟢' ] && [ "$wk_dot" != '🔵' ]; then
@@ -442,9 +430,9 @@ cost_seg=""
 dots="${ctx_dot}${fh_dot}${wk_dot}${fable_dot}"
 
 # --- Other (non-active) account cluster (RIGHT): its OWN 5h / weekly / Fable ---
-# Context is per-session, so the other account has none → a same-size ⚪ leads
-# its set of four (⚪ = "not tracked"). The rest come from cswap's numbers for
-# that account; a missing metric is also ⚪.
+# Context is per-session, so the other account has none → a hollow ◯ leads its
+# set of four (◯ = "not tracked"). The rest come from cswap's numbers for that
+# account; a missing 5h/weekly/Fable metric is ⚪.
 other_cluster=""
 if [ -n "$other_name" ]; then
   other_cluster="◯$(dot_5h "${other_fh_pct:-}")$(dot_week "${other_wk_pct:-}")$(dot_week "${other_fable_pct:-}")"
