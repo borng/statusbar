@@ -97,6 +97,34 @@ C_RED='\033[31m'
 C_MAGENTA='\033[35m'
 SEP="${C_DIM}│${C_RESET}"  # dim separator used everywhere
 
+# Right-justify safety margin (columns kept clear of the right edge). Covers
+# wcwidth undercounting of emoji glyphs + any display inset so the line never
+# reaches $COLUMNS and wraps. Bump this if the far-right name ever wraps.
+RJUST_MARGIN=5
+
+# --- Countdown formatter: unix reset timestamp → "Xm" / "Xh Ym" / "1d Yh" / "Xd" ---
+fmt_countdown() {  # $1 = resets_at (unix seconds), $2 = now (unix seconds)
+  local diff=$(( ${1:-0} - ${2:-0} ))
+  [ "$diff" -lt 0 ] && diff=0
+  local d=$(( diff / 86400 )) h=$(( (diff % 86400) / 3600 )) m=$(( (diff % 3600) / 60 ))
+  if [ "$d" -gt 1 ]; then
+    [ "$h" -gt 0 ] && echo "${d}d ${h}h" || echo "${d}d"
+  elif [ "$d" -eq 1 ]; then
+    echo "1d ${h}h"
+  elif [ "$h" -gt 0 ]; then
+    echo "${h}h ${m}m"
+  else
+    echo "${m}m"
+  fi
+}
+
+# --- Display width of a string, ignoring ANSI escapes (emoji count as 2 cells) ---
+# Force a UTF-8 locale so wc -L measures display columns, not bytes, regardless
+# of the render env's ambient locale.
+vwidth() {  # $1 = string that may contain \033 escape sequences
+  printf '%b' "$1" | sed $'s/\x1b\\[[0-9;]*m//g' | LC_ALL=C.UTF-8 wc -L
+}
+
 input=$(cat)
 cwd=$(echo "$input" | jq -r '.workspace.current_dir')
 model=$(echo "$input" | jq -r '.model.display_name // "?"')
@@ -145,15 +173,32 @@ else
   gp=''
 fi
 
-# --- Pulse bridge: real API usage data from claude-pulse ---
-pulse_json=$("$SCRIPT_DIR/lib/pulse-bridge.sh" 2>/dev/null)
-if [ -n "$pulse_json" ] && [ "$pulse_json" != "{}" ]; then
-  pulse_fh_used=$(echo "$pulse_json" | jq -r '.five_hour.utilization // empty | floor')
-  pulse_fh_reset=$(echo "$pulse_json" | jq -r '.five_hour.reset_in // empty')
-  pulse_wk_used=$(echo "$pulse_json" | jq -r '.seven_day.utilization // empty | floor')
-  pulse_wk_reset=$(echo "$pulse_json" | jq -r '.seven_day.reset_in // empty')
-  pulse_velocity=$(echo "$pulse_json" | jq -r '.velocity // empty')
-  pulse_runway=$(echo "$pulse_json" | jq -r '.runway // empty')
+# --- Usage source #1: rate_limits piped in via statusLine stdin (CC v2.1.80+) ---
+# Real 5h/weekly utilization straight from Claude Code — no subprocess, no network.
+rl_fh_pct=$(echo "$input" | jq -r '.rate_limits.five_hour.used_percentage // empty | floor')
+rl_fh_reset=$(echo "$input" | jq -r '.rate_limits.five_hour.resets_at // empty')
+rl_wk_pct=$(echo "$input" | jq -r '.rate_limits.seven_day.used_percentage // empty | floor')
+rl_wk_reset=$(echo "$input" | jq -r '.rate_limits.seven_day.resets_at // empty')
+
+# --- Usage source #2 (fallback): claude-pulse bridge, if stdin carries no rate_limits ---
+if [ -z "$rl_fh_pct" ] && [ -z "$rl_wk_pct" ]; then
+  pulse_json=$("$SCRIPT_DIR/lib/pulse-bridge.sh" 2>/dev/null)
+  if [ -n "$pulse_json" ] && [ "$pulse_json" != "{}" ]; then
+    pulse_fh_used=$(echo "$pulse_json" | jq -r '.five_hour.utilization // empty | floor')
+    pulse_fh_reset=$(echo "$pulse_json" | jq -r '.five_hour.reset_in // empty')
+    pulse_wk_used=$(echo "$pulse_json" | jq -r '.seven_day.utilization // empty | floor')
+    pulse_wk_reset=$(echo "$pulse_json" | jq -r '.seven_day.reset_in // empty')
+    pulse_velocity=$(echo "$pulse_json" | jq -r '.velocity // empty')
+    pulse_runway=$(echo "$pulse_json" | jq -r '.runway // empty')
+  fi
+fi
+
+# --- Fable + other-account data from cswap (cached; refreshes on swap / 10min) ---
+cswap_json=$("$SCRIPT_DIR/lib/cswap-bridge.sh" 2>/dev/null)
+if [ -n "$cswap_json" ] && [ "$cswap_json" != "{}" ]; then
+  fable_pct=$(echo "$cswap_json" | jq -r '.fablePct // empty')
+  fable_cd=$(echo "$cswap_json" | jq -r '.fableCountdown // empty')
+  other_name=$(echo "$cswap_json" | jq -r '.otherName // empty')
 fi
 
 # --- Context usage ---
@@ -193,9 +238,15 @@ else
 fi
 
 # =====================================================================
-# 5-hour window usage (from claude-pulse API via pulse-bridge.sh)
+# 5-hour window usage (stdin rate_limits, else claude-pulse bridge)
 # =====================================================================
-fh_used="$pulse_fh_used"
+if [ -n "$rl_fh_pct" ]; then
+  fh_used="$rl_fh_pct"
+  fh_reset=$(fmt_countdown "$rl_fh_reset" "$now_ts")
+else
+  fh_used="$pulse_fh_used"
+  fh_reset="${pulse_fh_reset:-?}"
+fi
 
 if [ -n "$fh_used" ]; then
   # Velocity flag: ↗ when burning > 2%/min
@@ -224,8 +275,8 @@ if [ -n "$fh_used" ]; then
     runway_part=" ${pulse_runway}"
   fi
 
-  # Reset countdown from API
-  reset_in="${pulse_fh_reset:-?}"
+  # Reset countdown (already computed above from the active source)
+  reset_in="${fh_reset:-?}"
 
   # Always show countdown; add percentage + velocity + runway when yellow+
   if [ "$fh_dot" != '🟢' ] && [ "$fh_dot" != '🔵' ]; then
@@ -239,9 +290,17 @@ else
 fi
 
 # =====================================================================
-# Weekly quota usage (from claude-pulse API via pulse-bridge.sh)
+# Weekly quota usage (stdin rate_limits, else claude-pulse bridge)
 # =====================================================================
-wk_used="$pulse_wk_used"
+if [ -n "$rl_wk_pct" ]; then
+  wk_used="$rl_wk_pct"
+  wk_reset=$(fmt_countdown "$rl_wk_reset" "$now_ts")  # already simplified
+  wk_from_stdin=1
+else
+  wk_used="$pulse_wk_used"
+  wk_reset="${pulse_wk_reset:-?}"
+  wk_from_stdin=""
+fi
 
 if [ -n "$wk_used" ]; then
   # 5-tier rainbow: 🔵→🟢→🟡→🟠→🔴 (absolute thresholds for rolling window)
@@ -261,13 +320,16 @@ if [ -n "$wk_used" ]; then
   #   > 48h: show Xd only    (e.g. "56h 43m" → "2d")
   #   > 24h: show XdYh        (e.g. "32h 15m" → "1d8h")
   #   ≤ 24h: show as-is       (e.g. "3h 42m")
-  wk_reset="${pulse_wk_reset:-?}"
-  wk_hours=$(expr "$wk_reset" : '\([0-9]*\)h' || echo "0")
-  wk_hours=${wk_hours:-0}
-  if [ "$wk_hours" -gt 48 ]; then
-    wk_reset="$((wk_hours / 24))d"
-  elif [ "$wk_hours" -gt 24 ]; then
-    wk_reset="$((wk_hours / 24))d $((wk_hours % 24))h"
+  # Only the legacy pulse strings need this; fmt_countdown output is pre-simplified.
+  if [ -z "$wk_from_stdin" ]; then
+    wk_reset="${wk_reset:-?}"
+    wk_hours=$(expr "$wk_reset" : '\([0-9]*\)h' || echo "0")
+    wk_hours=${wk_hours:-0}
+    if [ "$wk_hours" -gt 48 ]; then
+      wk_reset="$((wk_hours / 24))d"
+    elif [ "$wk_hours" -gt 24 ]; then
+      wk_reset="$((wk_hours / 24))d $((wk_hours % 24))h"
+    fi
   fi
 
   # Always show countdown; add percentage detail when yellow+
@@ -279,6 +341,32 @@ if [ -n "$wk_used" ]; then
 else
   wk_dot='⚪'
   wk_detail=""
+fi
+
+# =====================================================================
+# Fable weekly cap (4th circle) — per-model scoped limit from cswap.
+# stdin carries no per-model data, so this always comes from the bridge.
+# Shown ONLY when a Fable percentage is actually returned.
+# =====================================================================
+fable_dot=''
+fable_detail=''
+if [ -n "$fable_pct" ]; then
+  # Weekly-style thresholds (Fable cap is a weekly-scoped window)
+  if [ "$fable_pct" -lt 25 ]; then
+    fable_dot='🔵'
+  elif [ "$fable_pct" -lt 50 ]; then
+    fable_dot='🟢'
+  elif [ "$fable_pct" -lt 65 ]; then
+    fable_dot='🟡'
+  elif [ "$fable_pct" -lt 75 ]; then
+    fable_dot='🟠'
+  else
+    fable_dot='🔴'
+  fi
+  # Detail (📖 = Fable) only when elevated, matching the weekly segment
+  if [ "$fable_dot" != '🟢' ] && [ "$fable_dot" != '🔵' ]; then
+    fable_detail=" ${SEP} 📖 ${fable_pct}% ⟳${fable_cd:-?}"
+  fi
 fi
 
 # =====================================================================
@@ -369,17 +457,51 @@ fi
 cost_seg=""
 [ -n "$cost_fmt" ] && cost_seg=" ${SEP} ${cost_fmt}${rtk_fmt}"
 
-# --- Assemble traffic light cluster ---
-dots="${ctx_dot}${fh_dot}${wk_dot}"
+# --- Assemble traffic light cluster (4 dots: ctx / 5h / weekly / Fable) ---
+# Empty dots stay as same-size ⚪; the Fable dot is appended only when returned.
+dots="${ctx_dot}${fh_dot}${wk_dot}${fable_dot}"
+
+# --- Far-right segment: the *other* (non-active) cswap account ---
+# ○ marks the inactive account; the name is its email prefix. Right-justified to
+# $COLUMNS (exported by Claude Code v2.1.153+); plain suffix if width is unknown.
+right_seg=""
+[ -n "$other_name" ] && right_seg="${C_DIM}○ ${other_name}${C_RESET}"
+
+emit() {  # $1 = assembled left line (with \033 escapes); appends right_seg
+  local left="$1" lw rw avail pad
+  if [ -z "$right_seg" ]; then
+    printf '%b' "$left"
+  elif [[ "${COLUMNS:-}" =~ ^[0-9]+$ ]] && [ "$COLUMNS" -gt 0 ]; then
+    lw=$(vwidth "$left")
+    rw=$(vwidth "$right_seg")
+    # Reserve a right-edge margin. wc -L (wcwidth) undercounts emoji-presentation
+    # glyphs — ⏱ ⟳ etc. render as 2 cells but count as 1 — and the display area
+    # may be slightly inset. A line that reaches column $COLUMNS wraps, and since
+    # the statusline shows only one row, the wrapped tail (the name) is all that's
+    # left visible while the whole dot cluster disappears. Targeting COLUMNS-margin
+    # keeps us clear of that cliff.
+    avail=$(( COLUMNS - RJUST_MARGIN ))
+    pad=$(( avail - lw - rw ))
+    if [ "$pad" -ge 1 ]; then
+      printf '%b%*s%b' "$left" "$pad" '' "$right_seg"
+    else
+      # Not enough room to place the name without risking a wrap → keep the
+      # informative dot cluster on one row and drop the (secondary) name.
+      printf '%b' "$left"
+    fi
+  else
+    printf '%b' "${left} ${SEP} ${right_seg}"
+  fi
+}
 
 # --- Final output (printf %b for ANSI escape interpretation) ---
 if [ -n "$is_agent" ]; then
   # Two-row: this session IS an agent
   # Row 1: agent-name │ goal │ model │ $cost
-  # Row 2: dots bar details │ dir ⎇ branch
+  # Row 2: dots bar details │ dir ⎇ branch  ...  ○ other-account
   printf '%b\n' "${agent_label} ${SEP} ${model_seg}${cost_seg}"
-  printf '%b' "${dots} ${ctx_bar}${fh_detail}${wk_detail}${err_part} ${SEP} ${dir}${gp}"
+  emit "${dots} ${ctx_bar}${fh_detail}${wk_detail}${fable_detail}${err_part} ${SEP} ${dir}${gp}"
 else
   # Single-row: normal session
-  printf '%b' "${dots} ${ctx_bar}${fh_detail}${wk_detail}${err_part} ${SEP} ${dir}${gp} ${SEP} ${model_seg}${cost_seg}"
+  emit "${dots} ${ctx_bar}${fh_detail}${wk_detail}${fable_detail}${err_part} ${SEP} ${dir}${gp} ${SEP} ${model_seg}${cost_seg}"
 fi

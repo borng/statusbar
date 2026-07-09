@@ -1,6 +1,6 @@
 #!/bin/bash
 # Install statusbar into Claude Code settings
-# Adds: statusLine command + 4 hooks (PostToolUse, PostToolUseFailure, UserPromptSubmit, SessionEnd)
+# Adds: statusLine command + 3 hooks (PostToolUse, PostToolUseFailure, SessionEnd)
 # Safe: backs up settings before any change; auto-restores on failure
 
 set -euo pipefail
@@ -13,16 +13,21 @@ BACKUP="$HOME/.claude/settings.json.bak"
 STATUSLINE="bash ${SCRIPT_DIR}/statusline.sh"
 HOOK_PTU="${SCRIPT_DIR}/hooks/post-tool-use.sh"
 HOOK_PTUF="${SCRIPT_DIR}/hooks/post-tool-use-failure.sh"
-HOOK_UPS="${SCRIPT_DIR}/hooks/user-prompt-submit.sh"
 HOOK_SE="${SCRIPT_DIR}/hooks/session-cleanup.sh"
+# Data feeds sourced by statusline.sh at render time (not hooks, but required):
+BRIDGE_CSWAP="${SCRIPT_DIR}/lib/cswap-bridge.sh"   # Fable cap + other-account name
+BRIDGE_PULSE="${SCRIPT_DIR}/lib/pulse-bridge.sh"   # fallback 5h/weekly if stdin lacks rate_limits
 
-# --- Verify hook scripts exist ---
-for f in "$HOOK_PTU" "$HOOK_PTUF" "$HOOK_UPS" "$HOOK_SE" "${SCRIPT_DIR}/statusline.sh"; do
+# --- Verify required scripts exist ---
+for f in "$HOOK_PTU" "$HOOK_PTUF" "$HOOK_SE" "$BRIDGE_CSWAP" "$BRIDGE_PULSE" "${SCRIPT_DIR}/statusline.sh"; do
   if [ ! -f "$f" ]; then
     echo "ERROR: Missing $f"
     exit 1
   fi
 done
+
+# --- Make scripts executable (hooks run as bare paths → need +x) ---
+chmod +x "${SCRIPT_DIR}/statusline.sh" "${SCRIPT_DIR}"/hooks/*.sh "${SCRIPT_DIR}"/lib/*.sh 2>/dev/null || true
 
 # --- Ensure settings file exists ---
 if [ ! -f "$SETTINGS" ]; then
@@ -101,7 +106,6 @@ echo "Installing statusbar..."
 echo ""
 add_hook "PostToolUse"        "$HOOK_PTU"  true
 add_hook "PostToolUseFailure" "$HOOK_PTUF" false
-add_hook "UserPromptSubmit"   "$HOOK_UPS"  false
 add_hook "SessionEnd"         "$HOOK_SE"   false
 
 echo ""

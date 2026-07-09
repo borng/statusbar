@@ -59,8 +59,8 @@ jq -n \
 # --- 2. Clean up /tmp session files ---
 rm -f "$err_file" "$goal_file"
 
-# Don't clean 5hr log — it's shared across sessions and time-windowed.
-# Old entries are naturally ignored by the 5hr cutoff in aggregate-5hr.sh.
+# Don't clean 5hr log — it's shared across sessions and feeds the per-session
+# tool_uses / fh_window_snapshot trend metrics above.
 # Prune entries older than 6 hours to prevent unbounded growth.
 if [ -f /tmp/claude-5hr-log.txt ]; then
   prune_cutoff=$((now - 21600))  # 6 hours

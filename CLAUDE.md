@@ -14,8 +14,10 @@ echo '{"workspace":{"current_dir":"'$PWD'"},"model":{"display_name":"Opus 4.7"},
 Clear caches when iterating on git/cost segments:
 
 ```bash
-rm -f /tmp/statusline-git-dirty-* /tmp/claude-pulse-bridge.json
+rm -f /tmp/statusline-git-dirty-* /tmp/claude-pulse-bridge.json /tmp/statusline-cswap.json
 ```
+
+To exercise the real 5h/weekly/Fable path, include `rate_limits` in the synthetic input, e.g. `..."rate_limits":{"five_hour":{"used_percentage":40,"resets_at":9999999999},"seven_day":{"used_percentage":13,"resets_at":9999999999}}`, and set `COLUMNS` to test right-justification.
 
 ## Install / uninstall
 
@@ -24,12 +26,14 @@ rm -f /tmp/statusline-git-dirty-* /tmp/claude-pulse-bridge.json
 ## Architecture
 
 - `statusline.sh` — single renderer; reads stdin JSON from Claude Code
-- `lib/pulse-bridge.sh` — calls out to external `claude-pulse` for real 5h/weekly quota numbers; cached 60s
-- `lib/aggregate-*.sh` — local rate-limit log aggregation
-- `hooks/post-tool-use.sh` (async) — appends timestamps to `/tmp/claude-5hr-log.txt`
-- `hooks/post-tool-use-failure.sh` — friction counters
-- `hooks/user-prompt-submit.sh` — captures session goal text
-- `hooks/session-cleanup.sh` — temp-state cleanup
+- **Usage data sources (in priority order):**
+  1. **stdin `rate_limits`** — real 5h (`rate_limits.five_hour`) and weekly (`rate_limits.seven_day`) usage that Claude Code pipes in directly (CC v2.1.80+). `used_percentage` + `resets_at` (unix ts). This is the primary source — no subprocess, no network.
+  2. `lib/pulse-bridge.sh` — fallback to external `claude-pulse` only when stdin carries no `rate_limits` (older CC); cached 60s.
+- `lib/cswap-bridge.sh` — derives the **Fable** per-model cap (4th circle) and the **other (non-active) account's** email prefix from `cswap --list --json`. stdin has no per-model data, so Fable always comes from here. Cached at `/tmp/statusline-cswap.json`; refreshed only when >10min old **or** a swap is detected (mtime change on `~/.claude/.credentials.json`).
+- `hooks/post-tool-use.sh` (async) — appends timestamps to `/tmp/claude-5hr-log.txt`, consumed only by `session-cleanup.sh`'s per-session trend metrics (no longer drives the statusline)
+- `hooks/post-tool-use-failure.sh` — friction counters (💥 segment)
+- `hooks/session-cleanup.sh` — flushes trend summary + temp-state cleanup
+- Removed 2026-07-09: the local 5h tool-call heuristic (`lib/aggregate-5hr.sh`, `lib/aggregate-weekly.sh`) — superseded by stdin `rate_limits`; and the `UserPromptSubmit` goal-capture hook (`hooks/user-prompt-submit.sh`) — use `/goal` instead.
 
 ## Gotchas
 
@@ -38,6 +42,9 @@ rm -f /tmp/statusline-git-dirty-* /tmp/claude-pulse-bridge.json
 - **Git dirty-status cache** lives at `/tmp/statusline-git-dirty-<md5>` with a 5s TTL. If your statusbar feels stale, that's the file.
 - **Worktree indicator** (`🌲 <name>`) shows in the git segment only when in a *linked* worktree (git-dir ≠ common-dir) **and** the worktree's top-level dir name differs from the dir already shown (`$dir`). Identical names are suppressed to avoid displaying the name twice.
 - **Threshold calibration** at the top of `statusline.sh` was derived from a 2,589-session / 22,141-message dataset. Don't casually tweak the cutoffs — they encode real distribution data.
+- **Dots cluster is 4 circles**: `ctx / 5h / weekly / Fable`. Each renders as a same-size `⚪` when its data is absent, **except** Fable — the 4th circle is appended only when cswap actually returns a Fable pct (so 3 dots when Fable is absent).
+- **Right-justified account name** (`○ <prefix>`): the far-right segment is padded to `$COLUMNS`, which Claude Code exports as an env var (v2.1.153+) — it is **not** in the stdin JSON. `vwidth()` measures display width via `wc -L` after stripping ANSI (colored emoji = 2 cells; ⏱/⟳/⎇ count as 1, matching wcwidth). If `$COLUMNS` is unset it falls back to a plain ` │ ○ <prefix>` suffix. On a terminal narrower than the content, pad clamps to 1 and the line overflows/wraps — inherent to right-justifying a long line.
+- **Fetch a real stdin payload** for schema work by temporarily adding `printf '%s' "$input" > /tmp/dump.json` after `input=$(cat)` — a live render (you're inside one) writes the actual Claude Code JSON, incl. `rate_limits`. Remove the line after.
 
 ## Privacy / what NOT to commit
 
