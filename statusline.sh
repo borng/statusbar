@@ -447,7 +447,7 @@ dots="${ctx_dot}${fh_dot}${wk_dot}${fable_dot}"
 # that account; a missing metric is also ⚪.
 other_cluster=""
 if [ -n "$other_name" ]; then
-  other_cluster="⚪$(dot_5h "${other_fh_pct:-}")$(dot_week "${other_wk_pct:-}")$(dot_week "${other_fable_pct:-}")"
+  other_cluster="◯$(dot_5h "${other_fh_pct:-}")$(dot_week "${other_wk_pct:-}")$(dot_week "${other_fable_pct:-}")"
 fi
 
 # --- Far-right block: "○ <other account>  <its four circles>" ---
