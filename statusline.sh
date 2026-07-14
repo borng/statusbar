@@ -142,7 +142,7 @@ vwidth() {  # $1 = string that may contain \033 escape sequences
 # --- Dot color by percentage (shared so the current-session and other-account
 # clusters use the exact same calibrated thresholds). Empty pct → ⚪.
 # dot <pct> <t_blue> <t_green> <t_yellow> <t_orange>; the ramp lives in one place. ---
-dot()      { case "${1:-}" in ''|null) echo '⚪';; *) [ "$1" -lt "$2" ] && echo '🔵' || { [ "$1" -lt "$3" ] && echo '🟢' || { [ "$1" -lt "$4" ] && echo '🟡' || { [ "$1" -lt "$5" ] && echo '🟠' || echo '🔴'; }; }; };; esac; }
+dot()      { case "${1:-}" in ''|null) echo '⚪';; *) [ "$1" -ge 100 ] && echo '⚫' || { [ "$1" -lt "$2" ] && echo '🔵' || { [ "$1" -lt "$3" ] && echo '🟢' || { [ "$1" -lt "$4" ] && echo '🟡' || { [ "$1" -lt "$5" ] && echo '🟠' || echo '🔴'; }; }; }; };; esac; }
 dot_5h()   { dot "${1:-}" 25 45 60 70; }
 dot_week() { dot "${1:-}" 25 50 65 75; }
 
@@ -241,8 +241,10 @@ if [ -n "$rem" ]; then
   i=0; while [ $i -lt $f ]; do bar="${bar}█"; i=$((i+1)); done
   i=0; while [ $i -lt $e ]; do bar="${bar}░"; i=$((i+1)); done
 
-  # 5-tier rainbow: 🔵→🟢→🟡→🟠→🔴 (cool-to-hot) + ANSI bar color
-  if [ "$u" -lt 25 ]; then
+  # 5-tier rainbow: 🔵→🟢→🟡→🟠→🔴 (cool-to-hot) + ANSI bar color; ⚫ at 100%
+  if [ "$u" -ge 100 ]; then
+    ctx_dot='⚫'; bar_color="$C_RED"
+  elif [ "$u" -lt 25 ]; then
     ctx_dot='🔵'; bar_color="$C_GREEN"
   elif [ "$u" -lt 40 ]; then
     ctx_dot='🟢'; bar_color="$C_GREEN"
