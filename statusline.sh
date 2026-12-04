@@ -156,25 +156,25 @@ fmt_tokens() {  # $1 = token count (may be empty)
 }
 
 # --- Context bar, 10 cells, with the token count overlaid ---
-# The label starts in the first cell. Every label character keeps
-# the bar color: inside the fill it is light-gray text on a background block of
-# the bar color; past the fill it is text in the bar color. Filled cells with no
-# label are a solid █ (a background-colored space can lose its color in Claude
-# Code's renderer), and empty cells stay ░ — both in the bar color.
-C_OVERLAY_FG='\033[38;5;252m'
-ctx_overlay_bar() {  # $1 = filled cells (0-10), $2 = fg color escape, $3 = label (may be empty)
-  local f="$1" fg="$2" lab="$3" bg out='' i c
-  bg="${fg/'[3'/'[4'}"   # \033[32m → \033[42m (quoted: portable across bash versions)
+# Colors are true-color RGB matching the context dot's emoji (🔵🟢🟡🟠🔴⚫), so the
+# bar is the dot's exact color on any terminal theme (the ANSI 16-color
+# palette is theme-defined: "yellow" rendered khaki on some themes).
+# The label starts in the first cell. Label chars inside the fill sit on a
+# background block of the bar color (dark text on light fills, light text on
+# dark ones); label chars past the fill are in the bar color. Other filled
+# cells are █, empty cells ░, both in the bar color.
+ctx_overlay_bar() {  # $1 = filled cells (0-10), $2 = "R;G;B" bar color, $3 = text "R;G;B" on the fill, $4 = label
+  local f="$1" fg="\033[38;2;$2m" bg="\033[48;2;$2m" on="\033[38;2;$3m" lab="$4" out='' i c
   for ((i = 0; i < 10; i++)); do
     c=''; [ "$i" -lt "${#lab}" ] && c="${lab:i:1}"
     if [ -n "$c" ] && [ "$i" -lt "$f" ]; then
-      out+="${bg}${C_OVERLAY_FG}${c}${C_RESET}"   # label on the fill
+      out+="${bg}${on}${c}${C_RESET}"   # label on the fill
     elif [ -n "$c" ]; then
-      out+="${fg}${c}${C_RESET}"                  # label past the fill
+      out+="${fg}${c}${C_RESET}"        # label past the fill
     elif [ "$i" -lt "$f" ]; then
-      out+="${fg}█${C_RESET}"                     # fill
+      out+="${fg}█${C_RESET}"           # fill
     else
-      out+="${fg}░${C_RESET}"                     # empty
+      out+="${fg}░${C_RESET}"           # empty
     fi
   done
   printf '%s' "$out"
@@ -295,22 +295,24 @@ if [ -n "$rem" ]; then
   f=$((u / 10))
   [ "$f" -gt 10 ] && f=10
 
-  # 5-tier rainbow: 🔵→🟢→🟡→🟠→🔴 (cool-to-hot) + ANSI bar color; ⚫ at 100%
+  # 5-tier rainbow: 🔵→🟢→🟡→🟠→🔴 (cool-to-hot); ⚫ at 100%. The bar takes the
+  # dot's exact color (Twemoji RGB); txt = label color on the fill.
+  TXT_DARK='30;30;30'; TXT_LIGHT='245;245;245'
   if [ "$u" -ge 100 ]; then
-    ctx_dot='⚫'; bar_color="$C_RED"
+    ctx_dot='⚫'; bar_rgb='90;96;102';   txt=$TXT_LIGHT
   elif [ "$u" -lt 25 ]; then
-    ctx_dot='🔵'; bar_color="$C_GREEN"
+    ctx_dot='🔵'; bar_rgb='85;172;238';  txt=$TXT_DARK
   elif [ "$u" -lt 40 ]; then
-    ctx_dot='🟢'; bar_color="$C_GREEN"
+    ctx_dot='🟢'; bar_rgb='120;177;89';  txt=$TXT_DARK
   elif [ "$u" -lt 55 ]; then
-    ctx_dot='🟡'; bar_color="$C_YELLOW"
+    ctx_dot='🟡'; bar_rgb='253;203;88';  txt=$TXT_DARK
   elif [ "$u" -lt 65 ]; then
-    ctx_dot='🟠'; bar_color="$C_YELLOW"
+    ctx_dot='🟠'; bar_rgb='244;144;12';  txt=$TXT_DARK
   else
-    ctx_dot='🔴'; bar_color="$C_RED"
+    ctx_dot='🔴'; bar_rgb='221;46;68';   txt=$TXT_LIGHT
   fi
 
-  ctx_bar="$(ctx_overlay_bar "$f" "$bar_color" "$(fmt_tokens "$ctx_tokens")")${C_RESET} ${u}%"
+  ctx_bar="$(ctx_overlay_bar "$f" "$bar_rgb" "$txt" "$(fmt_tokens "$ctx_tokens")") ${u}%"
 else
   ctx_dot='⚪'
   ctx_bar='n/a'
