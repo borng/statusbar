@@ -164,7 +164,7 @@ fmt_tokens() {  # $1 = token count (may be empty)
 C_OVERLAY_FG='\033[38;5;252m'
 ctx_overlay_bar() {  # $1 = filled cells (0-10), $2 = fg color escape, $3 = label (may be empty)
   local f="$1" fg="$2" lab="$3" bg out='' i c
-  bg="${fg/\[3/\[4}"   # \033[32m → \033[42m (same color as background)
+  bg="${fg/'[3'/'[4'}"   # \033[32m → \033[42m (quoted: portable across bash versions)
   for ((i = 0; i < 10; i++)); do
     c=''; [ "$i" -lt "${#lab}" ] && c="${lab:i:1}"
     if [ -n "$c" ] && [ "$i" -lt "$f" ]; then
@@ -187,10 +187,12 @@ rem=$(echo "$input" | jq -r '.context_window.remaining_percentage // empty | flo
 # Tokens in context now = the last turn's input + cache writes + cache reads
 # (current_usage). total_input_tokens is documented as a session total, so it is
 # only a fallback. Empty when neither is present → the bar shows no label.
-ctx_tokens=$(echo "$input" | jq -r '.context_window // {} |
-  if (.current_usage | type) == "object" then .current_usage | (.input_tokens // 0) + (.cache_creation_input_tokens // 0) + (.cache_read_input_tokens // 0)
-  elif (.total_input_tokens | type) == "number" then .total_input_tokens
-  else empty end | floor')
+# Second field records the source, because only current_usage is safe for
+# deriving the compact window (a session total would inflate it).
+IFS=$'\x1f' read -r ctx_tokens ctx_tokens_src < <(echo "$input" | jq -r '.context_window // {} |
+  if (.current_usage | type) == "object" then [(.current_usage | (.input_tokens // 0) + (.cache_creation_input_tokens // 0) + (.cache_read_input_tokens // 0) | floor), "current"]
+  elif (.total_input_tokens | type) == "number" then [(.total_input_tokens | floor), "total"]
+  else ["", ""] end | map(tostring) | join("\u001f")')
 session_id=$(echo "$input" | jq -r '.session_id // empty')
 agent=$(echo "$input" | jq -r 'if .agent then .agent else empty end')
 agent_name=$(echo "$input" | jq -r 'if (.agent | type) == "object" then .agent.name // empty else empty end')
@@ -268,9 +270,23 @@ if [ -n "$cswap_json" ] && [ "$cswap_json" != "{}" ]; then
 fi
 
 # --- Context usage ---
-# The JSON gives total remaining, but auto-compact fires at ~16.5% remaining.
-# Scale so 100% = auto-compact point, not absolute zero.
-autocompact_buffer=17  # ~16.5% rounded up
+# CC's used % (100 - remaining) already counts everything in context: system
+# prompt, tools, memory files, skills, messages. A fresh session starts at
+# ~10%, not 0. Auto-compact fires when only a fixed ~33k-token buffer is left
+# (/context: "Autocompact buffer: 33k"). Scale so 100% = that point.
+# The buffer's share depends on the window CC measures against. That window is
+# NOT context_window_size: Opus 5.5 reports 1M, but CC uses 400k. So derive it
+# from tokens ÷ used% once used% ≥ 10 (below that, integer rounding makes the
+# estimate too noisy) and fall back to the 400k share.
+AUTOCOMPACT_BUFFER_TOKENS=33000
+autocompact_buffer=9   # % for a 400k window (33k = 8.25%, rounded up = safe side)
+if [ -n "$rem" ] && [ "$ctx_tokens_src" = current ] && [[ "${ctx_tokens:-}" =~ ^[0-9]+$ ]] \
+   && [ "$ctx_tokens" -gt 0 ] && [ $((100 - rem)) -ge 10 ]; then
+  ctx_window=$(( ctx_tokens * 100 / (100 - rem) ))
+  autocompact_buffer=$(( (AUTOCOMPACT_BUFFER_TOKENS * 100 + ctx_window - 1) / ctx_window ))  # ceil
+  [ "$autocompact_buffer" -lt 5 ] && autocompact_buffer=5
+  [ "$autocompact_buffer" -gt 20 ] && autocompact_buffer=20
+fi
 if [ -n "$rem" ]; then
   # Scale usage so 100% = auto-compact point, not absolute zero
   effective_total=$((100 - autocompact_buffer))
