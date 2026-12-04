@@ -3,15 +3,15 @@
 A custom status line for [Claude Code](https://docs.claude.com/en/docs/claude-code) — a single-row glanceable readout of context window, rate-limit windows, working directory, git status, model, and session cost.
 
 ```
-🔵🔵🟡 ██░░░░░░░░ 24% │ ⏱⟳3h 44m │ 📅 58% ⟳3h 44m │ statusbar ⎇ main+ +30 -103 │ Opus 4.7 │ $0.42 ↓75%
+🔵🔵🟡🔵 89k░░░░░░░ 24% │ ⏱⟳3h 44m │ 📅 58% ⟳3h 44m │ statusbar ⎇ main+ +30 -103 │ Opus 4.7 │ $0.42 ↓75%
 ```
 
 ## What you get
 
 | Segment | Meaning |
 | --- | --- |
-| `🔵🔵🟡` | Traffic-light cluster: context · 5h quota · weekly quota |
-| `██░░░░░░░░ 24%` | Context window used (auto-compact fires near 80%) |
+| `🔵🔵🟡🔵` | Traffic-light cluster: context · 5h quota · weekly quota · Fable cap (Fable only with `cswap`). `⚪` = no data; `◯` in the 5h slot = the plan has no 5-hour window (e.g. Ultra) |
+| `89k░░░░░░░ 24%` | Context bar with the current token count overlaid; the filled part is a solid block of the bar color. The % is scaled so 100% = the auto-compact point |
 | `⏱⟳3h 44m` | Time until 5-hour rate-limit window resets |
 | `📅 58% ⟳3h 44m` | Weekly quota used + reset countdown |
 | `statusbar` | Working directory (basename) |
@@ -29,9 +29,9 @@ Thresholds are calibrated from a 2,589-session, 22,141-message dataset — see t
 - Bash 4+, `jq`, `git`
 - [Claude Code](https://docs.claude.com/en/docs/claude-code) installed and writable `~/.claude/settings.json`
 
-### Optional: claude-pulse (real quota numbers)
+### Optional: claude-pulse (legacy quota fallback)
 
-Without it, the 5h and weekly segments stay blank and everything else still works. With it, you get real utilization from the Anthropic OAuth API plus velocity/runway projections.
+Claude Code v2.1.80+ pipes real 5h/weekly usage (`rate_limits`) into the status line, so you don't need this. It is only consulted on older Claude Code that sends no `rate_limits`; without either, the 5h and weekly segments stay blank and everything else still works.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/NoobyGains/claude-pulse/main/install.sh | sh

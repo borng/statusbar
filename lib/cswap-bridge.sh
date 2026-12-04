@@ -3,7 +3,7 @@
 # the *other* (non-active) account's name for the status line.
 #
 # Output (compact JSON, or {} when unavailable):
-#   {"credMtime":N,"fablePct":N,"fableCountdown":"..",
+#   {"credMtime":N,"activeFhPct":N|"none","fablePct":N,"fableCountdown":"..",
 #    "otherName":"..","otherFhPct":N,"otherWkPct":N,"otherFablePct":N}
 # fablePct/fableCountdown are the ACTIVE account's Fable cap (current session's
 # 4th circle). The other* fields are the non-active account's own 5h / weekly /
@@ -57,12 +57,17 @@ derived=$(printf '%s' "$raw" | jq -c --argjson cm "$cred_mtime" '
   | ($act.usage.scoped // [] | map(select(.name == "Fable")) | .[0]) as $afab
   | ($oth.usage.scoped // [] | map(select(.name == "Fable")) | .[0]) as $ofab
   | def pct(v): (v // null) | if . then floor else null end;
+    # "none" = the account has weekly usage but no 5h window (e.g. Ultra) → ◯.
+    # Requires sevenDay so an error-only/partial usage object stays "no data".
+    def no5h(acct): if acct.usage.sevenDay != null and acct.usage.fiveHour == null then "none"
+                    else pct(acct.usage.fiveHour.pct) end;
     {
       credMtime: $cm,
+      activeFhPct: no5h($act),
       fablePct: pct($afab.pct),
       fableCountdown: ($afab.countdown // null),
       otherName: ( ($oth.email // null) | if . then split("@")[0] else null end ),
-      otherFhPct: pct($oth.usage.fiveHour.pct),
+      otherFhPct: no5h($oth),
       otherWkPct: pct($oth.usage.sevenDay.pct),
       otherFablePct: pct($ofab.pct)
     }

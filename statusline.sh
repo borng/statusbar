@@ -146,10 +146,51 @@ dot()      { case "${1:-}" in ''|null) echo '⚪';; *) [ "$1" -ge 100 ] && echo 
 dot_5h()   { dot "${1:-}" 25 45 60 70; }
 dot_week() { dot "${1:-}" 25 50 65 75; }
 
+# --- Token count → "842" / "89k" / "1.2M" ---
+fmt_tokens() {  # $1 = token count (may be empty)
+  local t="${1:-}"
+  [[ "$t" =~ ^[0-9]+$ ]] && [ "$t" -gt 0 ] || return 0   # no label for missing/zero
+  if   [ "$t" -ge 999500 ]; then t=$(( (t + 50000) / 100000 )); printf '%d.%dM' $((t / 10)) $((t % 10))   # rounded; no "1000k"
+  elif [ "$t" -ge 1000 ];    then printf '%dk' $(( (t + 500) / 1000 ))
+  else printf '%d' "$t"; fi
+}
+
+# --- Context bar, 10 cells, with the token count overlaid ---
+# The label starts in the first cell. Every label character keeps
+# the bar color: inside the fill it is light-gray text on a background block of
+# the bar color; past the fill it is text in the bar color. Filled cells with no
+# label are a solid █ (a background-colored space can lose its color in Claude
+# Code's renderer), and empty cells stay ░ — both in the bar color.
+C_OVERLAY_FG='\033[38;5;252m'
+ctx_overlay_bar() {  # $1 = filled cells (0-10), $2 = fg color escape, $3 = label (may be empty)
+  local f="$1" fg="$2" lab="$3" bg out='' i c
+  bg="${fg/\[3/\[4}"   # \033[32m → \033[42m (same color as background)
+  for ((i = 0; i < 10; i++)); do
+    c=''; [ "$i" -lt "${#lab}" ] && c="${lab:i:1}"
+    if [ -n "$c" ] && [ "$i" -lt "$f" ]; then
+      out+="${bg}${C_OVERLAY_FG}${c}${C_RESET}"   # label on the fill
+    elif [ -n "$c" ]; then
+      out+="${fg}${c}${C_RESET}"                  # label past the fill
+    elif [ "$i" -lt "$f" ]; then
+      out+="${fg}█${C_RESET}"                     # fill
+    else
+      out+="${fg}░${C_RESET}"                     # empty
+    fi
+  done
+  printf '%s' "$out"
+}
+
 input=$(cat)
 cwd=$(echo "$input" | jq -r '.workspace.current_dir')
 model=$(echo "$input" | jq -r '.model.display_name // "?"')
 rem=$(echo "$input" | jq -r '.context_window.remaining_percentage // empty | floor')
+# Tokens in context now = the last turn's input + cache writes + cache reads
+# (current_usage). total_input_tokens is documented as a session total, so it is
+# only a fallback. Empty when neither is present → the bar shows no label.
+ctx_tokens=$(echo "$input" | jq -r '.context_window // {} |
+  if (.current_usage | type) == "object" then .current_usage | (.input_tokens // 0) + (.cache_creation_input_tokens // 0) + (.cache_read_input_tokens // 0)
+  elif (.total_input_tokens | type) == "number" then .total_input_tokens
+  else empty end | floor')
 session_id=$(echo "$input" | jq -r '.session_id // empty')
 agent=$(echo "$input" | jq -r 'if .agent then .agent else empty end')
 agent_name=$(echo "$input" | jq -r 'if (.agent | type) == "object" then .agent.name // empty else empty end')
@@ -196,11 +237,13 @@ fi
 
 # --- Usage source #1: rate_limits piped in via statusLine stdin (CC v2.1.80+) ---
 # Real 5h/weekly utilization straight from Claude Code — no subprocess, no network.
-# One jq → TSV (positional, so "" keeps a field's slot when a window is absent).
-IFS=$'\t' read -r rl_fh_pct rl_fh_reset rl_wk_pct rl_wk_reset < <(echo "$input" | jq -r '
+# One jq → fields joined by \x1f (a non-whitespace IFS char, so an empty field
+# keeps its slot; tab is IFS-whitespace and would collapse empties, shifting
+# weekly into the 5h slots when five_hour is absent, e.g. on Ultra).
+IFS=$'\x1f' read -r rl_fh_pct rl_fh_reset rl_wk_pct rl_wk_reset < <(echo "$input" | jq -r '
   def p(x): x // "" | if type=="number" then floor else "" end;
   [ p(.rate_limits.five_hour.used_percentage), (.rate_limits.five_hour.resets_at // ""),
-    p(.rate_limits.seven_day.used_percentage), (.rate_limits.seven_day.resets_at // "") ] | @tsv')
+    p(.rate_limits.seven_day.used_percentage), (.rate_limits.seven_day.resets_at // "") ] | map(tostring) | join("\u001f")')
 
 # --- Usage source #2 (fallback): claude-pulse bridge, if stdin carries no rate_limits ---
 if [ -z "$rl_fh_pct" ] && [ -z "$rl_wk_pct" ]; then
@@ -220,8 +263,8 @@ fi
 # other_* = the non-active account's own 5h / weekly / Fable numbers + name.
 cswap_json=$("$SCRIPT_DIR/lib/cswap-bridge.sh" 2>/dev/null)
 if [ -n "$cswap_json" ] && [ "$cswap_json" != "{}" ]; then
-  IFS=$'\t' read -r fable_pct fable_cd other_name other_fh_pct other_wk_pct other_fable_pct < <(
-    echo "$cswap_json" | jq -r '[.fablePct,.fableCountdown,.otherName,.otherFhPct,.otherWkPct,.otherFablePct] | map(. // "") | @tsv')
+  IFS=$'\x1f' read -r active_fh_pct fable_pct fable_cd other_name other_fh_pct other_wk_pct other_fable_pct < <(
+    echo "$cswap_json" | jq -r '[.activeFhPct,.fablePct,.fableCountdown,.otherName,.otherFhPct,.otherWkPct,.otherFablePct] | map(. // "" | tostring) | join("\u001f")')
 fi
 
 # --- Context usage ---
@@ -235,11 +278,6 @@ if [ -n "$rem" ]; then
   [ "$u" -gt 100 ] && u=100
   f=$((u / 10))
   [ "$f" -gt 10 ] && f=10
-  e=$((10 - f))
-
-  bar=''
-  i=0; while [ $i -lt $f ]; do bar="${bar}█"; i=$((i+1)); done
-  i=0; while [ $i -lt $e ]; do bar="${bar}░"; i=$((i+1)); done
 
   # 5-tier rainbow: 🔵→🟢→🟡→🟠→🔴 (cool-to-hot) + ANSI bar color; ⚫ at 100%
   if [ "$u" -ge 100 ]; then
@@ -256,7 +294,7 @@ if [ -n "$rem" ]; then
     ctx_dot='🔴'; bar_color="$C_RED"
   fi
 
-  ctx_bar="${bar_color}${bar}${C_RESET} ${u}%"
+  ctx_bar="$(ctx_overlay_bar "$f" "$bar_color" "$(fmt_tokens "$ctx_tokens")")${C_RESET} ${u}%"
 else
   ctx_dot='⚪'
   ctx_bar='n/a'
@@ -296,6 +334,12 @@ if [ -n "$fh_used" ]; then
   else
     fh_detail=" ${SEP} ⏱⟳${fh_reset}"
   fi
+elif [ -n "$rl_wk_pct" ] && [ "$active_fh_pct" = none ]; then
+  # No 5h window on this plan (e.g. Ultra) → hollow ◯, not ⚪ ("no data").
+  # Needs both stdin (weekly but no five_hour) and cswap (account usage has
+  # weekly but no fiveHour) to agree: stdin alone can drop a window transiently.
+  fh_dot='◯'
+  fh_detail=""
 else
   fh_dot='⚪'
   fh_detail=""
@@ -451,7 +495,8 @@ dots="${ctx_dot}${fh_dot}${wk_dot}${fable_dot}"
 # account; a missing 5h/weekly/Fable metric is ⚪.
 other_cluster=""
 if [ -n "$other_name" ]; then
-  other_cluster="◯$(dot_5h "${other_fh_pct:-}")$(dot_week "${other_wk_pct:-}")$(dot_week "${other_fable_pct:-}")"
+  if [ "$other_fh_pct" = none ]; then other_fh_dot='◯'; else other_fh_dot=$(dot_5h "${other_fh_pct:-}"); fi
+  other_cluster="◯${other_fh_dot}$(dot_week "${other_wk_pct:-}")$(dot_week "${other_fable_pct:-}")"
 fi
 
 # --- Far-right block: "○ <other account>  <its four circles>" ---
